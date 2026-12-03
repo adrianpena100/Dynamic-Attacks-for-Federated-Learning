@@ -286,6 +286,195 @@ def _find_project_root() -> Path:
     return here.parents[1]
 
 
+# Adaptive (bandit) reward plumbing, see docs/remediation/REMEDIATION.md H7.
+# Server metric name -> the name malicious clients report in their local evaluation.
+CLIENT_METRIC_MAP: Dict[str, str] = {"accuracy": "eval_acc", "loss": "eval_loss"}
+# Metrics the attacker wants to RAISE. For every other adaptive_metric the attacker wants it lower.
+ATTACKER_WANTS_INCREASE = frozenset({"loss", "backdoor_asr"})
+
+# Every name accepted by `apply_preset` inside load_attack_config (an unknown name is an error, never a silent default).
+
+def _opt(mapping: Any, key: str, default: Any) -> Any:
+    """`mapping[key]`, or `default` ONLY when the key is missing or None. An explicit 0 / 0.0 / False is kept (audit section 5)."""
+    v = mapping.get(key) if hasattr(mapping, "get") else None
+    return default if v is None else v
+
+
+VALID_ATTACK_PRESETS = frozenset({
+    "custom", "off", "none", "disable", "disabled", "all", "chaos", "full",
+    "update_only", "update-poison-only", "update_poison_only", "data_only", "data-poison-only", "data_poison_only",
+    "stress", "stress_adaptive", "stress_stealth", "noise_only", "gaussian_only", "gaussian_noise_only",
+    "sign_flip_only", "signflip_only", "label_only", "label_flip_only", "labelflip_only", "backdoor_only",
+    "alie_only", "mean_shift_only", "meanshift_only",
+})
+
+ATTACK_NAMES = ("gaussian_noise", "sign_flip", "label_flip", "backdoor", "alie", "mean_shift")
+
+
+def _parse_pairs(text: Any, what: str) -> Dict[str, str]:
+    """'a=1,b=2' -> {'a': '1', 'b': '2'}. Raises ValueError with a clear message on malformed input."""
+    out: Dict[str, str] = {}
+    raw = str(text or "").strip()
+    if not raw:
+        return out
+    for part in raw.split(","):
+        if "=" not in part:
+            raise ValueError(f"{what}={raw!r}: expected key=value pairs separated by commas, got {part!r}")
+        k, v = part.split("=", 1)
+        out[k.strip()] = v.strip()
+    return out
+
+
+def _scalar_from_text(text: str) -> Any:
+    t = text.strip()
+    if t.lower() in {"true", "false"}:
+        return t.lower() == "true"
+    for cast in (int, float):
+        try:
+            return cast(t)
+        except ValueError:
+            pass
+    return t
+
+
+def parse_attack_weights(text: Any) -> Dict[str, float]:
+    """attack-weights override: 'sign_flip=1,alie=3'. Attacks not listed get weight 0."""
+    out: Dict[str, float] = {n: 0.0 for n in ATTACK_NAMES}
+    pairs = _parse_pairs(text, "attack-weights")
+    for k, v in pairs.items():
+        name = k.strip().lower()
+        if name not in ATTACK_NAMES:
+            raise ValueError(f"attack-weights: unknown attack {k!r}. Known: {list(ATTACK_NAMES)}")
+        try:
+            w = float(v)
+        except ValueError:
+            raise ValueError(f"attack-weights: weight for {k!r} must be a number, got {v!r}") from None
+        if w < 0:
+            raise ValueError(f"attack-weights: weight for {k!r} must be >= 0, got {w}")
+        out[name] = w
+    if pairs and not any(out.values()):
+        raise ValueError("attack-weights: at least one attack needs a weight above 0")
+    return out
+
+
+def apply_attack_params(attacks: Dict[str, Any], text: Any) -> Dict[str, Any]:
+    """attack-params override: 'sign_flip.alpha=2.0,backdoor.poison_rate=0.3'. Returns an updated copy.
+    Only parameters that exist in [tool.flwr.attack.attacks.<name>] can be set (typos are errors)."""
+    pairs = _parse_pairs(text, "attack-params")
+    if not pairs:
+        return attacks
+    out = {k: dict(v) if isinstance(v, dict) else v for k, v in (attacks or {}).items()}
+    for key, val in pairs.items():
+        if "." not in key:
+            raise ValueError(f"attack-params: {key!r} must look like <attack>.<parameter>, e.g. sign_flip.alpha")
+        name, param = (x.strip() for x in key.split(".", 1))
+        name = name.lower()
+        if name not in ATTACK_NAMES:
+            raise ValueError(f"attack-params: unknown attack {name!r}. Known: {list(ATTACK_NAMES)}")
+        known = sorted((out.get(name) or {}).keys())
+        if param not in known:
+            raise ValueError(f"attack-params: {name!r} has no parameter {param!r}. Known: {known}")
+        out.setdefault(name, {})[param] = _scalar_from_text(val)
+    return out
+
+
+def _check_numeric_overrides(run_config: Dict[str, Any], declared: Dict[str, Any]) -> None:
+    """Fail early when a numeric `attack-*` key receives a non-numeric value (it used to be silently ignored).
+
+    A key is numeric when its declared default in pyproject.toml [tool.flwr.app.config] is an int/float.
+    Empty strings stay valid sentinels ("not set"); negative numbers keep meaning "use the pyproject value".
+    """
+    for key, default in declared.items():
+        if not key.startswith("attack-") or isinstance(default, bool) or not isinstance(default, (int, float)):
+            continue
+        if key not in run_config:
+            continue
+        v = run_config[key]
+        if isinstance(v, bool):
+            raise ValueError(f"{key}={v!r} must be a number")
+        if isinstance(v, (int, float)):
+            continue
+        if isinstance(v, str) and not v.strip():
+            continue
+        try:
+            float(v)
+        except (TypeError, ValueError):
+            raise ValueError(f"{key}={v!r} must be a number (see its declaration in pyproject.toml [tool.flwr.app.config])") from None
+
+
+def _validate_attack_values(cfg: "AttackConfig") -> None:
+    """Range checks for values where zero or out-of-range used to be silently replaced by a default."""
+    problems: List[str] = []
+
+    def rng(name: str, v: float, lo: float, hi: float) -> None:
+        if not (lo <= float(v) <= hi):
+            problems.append(f"{name}={v} must be between {lo} and {hi}")
+
+    rng("churn_fraction", cfg.churn_fraction, 0.0, 1.0)
+    rng("malicious_fraction", cfg.malicious_fraction, 0.0, 1.0)
+    rng("label_flip.flip_rate", cfg.label_flip.flip_rate, 0.0, 1.0)
+    rng("backdoor.poison_rate", cfg.backdoor.poison_rate, 0.0, 1.0)
+    rng("backdoor.blend_alpha", cfg.backdoor.blend_alpha, 0.0, 1.0)
+    if int(cfg.sticky_rounds) < 1:
+        problems.append(f"sticky_rounds={cfg.sticky_rounds} must be >= 1")
+    if int(cfg.backdoor.patch_size) < 1:
+        problems.append(f"backdoor.patch_size={cfg.backdoor.patch_size} must be >= 1")
+    if int(getattr(cfg, "layered_k", 2)) < 1:
+        problems.append(f"layered_k={cfg.layered_k} must be >= 1")
+    for ph in (cfg.phases or []):
+        if int(getattr(ph, "periodic_period", 1)) < 1:
+            problems.append(f"phase periodic_period={ph.periodic_period} must be >= 1")
+    if cfg.selection_mode not in VALID_SELECTION_MODES:
+        problems.append(f"selection_mode={cfg.selection_mode!r} must be one of {sorted(VALID_SELECTION_MODES)}")
+    if cfg.mode not in VALID_ATTACK_MODES:
+        problems.append(f"attack mode={cfg.mode!r} must be one of {sorted(VALID_ATTACK_MODES)}")
+    lm = str(getattr(cfg, "layering_mode", "single") or "single")
+    if lm not in VALID_LAYERING_MODES:
+        problems.append(f"layering_mode={lm!r} must be one of {sorted(VALID_LAYERING_MODES)} (it used to fall back to 'single' silently)")
+    if lm == "fixed":
+        names = list(getattr(cfg, "layered_attacks", None) or [])
+        if not names:
+            problems.append("layering_mode='fixed' needs layered_attacks (an ordered list such as [\"gaussian_noise\", \"sign_flip\"])")
+        bad = [n for n in names if n not in ATTACK_NAMES]
+        if bad:
+            problems.append(f"layered_attacks has unknown attack(s) {bad}; known: {list(ATTACK_NAMES)}")
+    if lm != "single" and cfg.mode == "phase":
+        problems.append(f"layering_mode={lm!r} is not supported with mode='phase': the phase's attack_name would be ignored and "
+                        "layers would run even in phases set to 'none'. Use mode='weighted_random' or 'adaptive', or layering_mode='single'")
+    if problems:
+        raise ValueError("Invalid attack configuration: " + "; ".join(problems))
+
+
+VALID_LAYERING_MODES = frozenset({"single", "fixed", "sample_k"})
+ATTACK_NAMES = ("gaussian_noise", "sign_flip", "alie", "mean_shift", "label_flip", "backdoor")
+# Update attacks that REPLACE the whole update with global + a crafted delta, discarding whatever earlier layers did to it.
+OVERWRITING_UPDATE_LAYERS = frozenset({"alie", "mean_shift"})
+
+
+def _overwritten_update_layers(update_layers: List[str]) -> List[str]:
+    """Update layers whose effect is discarded because a LATER alie/mean_shift layer replaces the whole update."""
+    names = [str(a).strip().lower().replace("meanshift", "mean_shift") for a in update_layers]
+    last = max((i for i, a in enumerate(names) if a in OVERWRITING_UPDATE_LAYERS), default=-1)
+    return [a for i, a in enumerate(names) if i < last]
+
+
+def attack_config_limitations(cfg: "AttackConfig") -> List[str]:
+    """Known limitations that apply to this configuration (recorded in the effective config, printed at start)."""
+    out: List[str] = []
+    lm = str(getattr(cfg, "layering_mode", "single") or "single")
+    if cfg.enabled and lm != "single":
+        out.append("stacked attacks: update layers run in order. alie and mean_shift REPLACE the update (earlier layers are overwritten, "
+                   "later gaussian_noise/sign_flip act on the replaced update), so list order matters; per-layer execution is in round_execution.csv")
+        if cfg.mode == "adaptive":
+            out.append("adaptive + stacked attacks: the bandit chooses a base attack that the stack then replaces, and the reward is credited "
+                       "to the composite name, so the candidate arms stay untried (reward attribution to single layers is not supported)")
+    return out
+
+
+VALID_SELECTION_MODES = frozenset({"per_round_random", "sticky", "sticky_k", "sticky-window", "sticky_window", "churn", "rotate", "rotating"})
+VALID_ATTACK_MODES = frozenset({"phase", "weighted_random", "adaptive"})
+
+
 def load_attack_config(*, run_config: Dict[str, Any]) -> AttackConfig:
     """Load attack config from pyproject.toml and apply safe defaults.
 
@@ -300,6 +489,7 @@ def load_attack_config(*, run_config: Dict[str, Any]) -> AttackConfig:
     if pyproject.exists():
         data = _read_toml(pyproject)
         attack = ((data.get("tool") or {}).get("flwr") or {}).get("attack") or {}
+        _check_numeric_overrides(run_config, (((data.get("tool") or {}).get("flwr") or {}).get("app") or {}).get("config") or {})
 
     def parse_bool_value(value: Any, default: bool) -> bool:
         if isinstance(value, bool):
@@ -322,17 +512,21 @@ def load_attack_config(*, run_config: Dict[str, Any]) -> AttackConfig:
 
     def get_int(key: str, default: int) -> int:
         v = attack.get(key, default)
+        if v is None:
+            return int(default)
         try:
             return int(v)
-        except Exception:
-            return int(default)
+        except (TypeError, ValueError):
+            raise ValueError(f"[tool.flwr.attack] {key}={v!r} must be an integer") from None
 
     def get_float(key: str, default: float) -> float:
         v = attack.get(key, default)
+        if v is None:
+            return float(default)
         try:
             return float(v)
-        except Exception:
-            return float(default)
+        except (TypeError, ValueError):
+            raise ValueError(f"[tool.flwr.attack] {key}={v!r} must be a number") from None
 
     enabled = get_bool("enabled", False)
     seed = get_int("seed", 1337)
@@ -423,6 +617,56 @@ def load_attack_config(*, run_config: Dict[str, Any]) -> AttackConfig:
     adaptive_burn_in_rounds = get_int("adaptive_burn_in_rounds", 1)
     adaptive_reward_source = str(attack.get("adaptive_reward_source", "server") or "server").strip().lower()
 
+    # Bandit overrides from run_config (experiment files / --run-config). "" or a negative number = keep the
+    # value from [tool.flwr.attack]. Bad values are errors, never silently ignored.
+    def _rc_text(key: str) -> str:
+        return str(run_config.get(key, "") or "").strip()
+
+    def _rc_num(key: str, cast):
+        raw = run_config.get(key, -1)
+        if isinstance(raw, str):
+            raw = raw.strip()
+            if not raw:
+                return None
+        try:
+            v = cast(raw)
+        except (TypeError, ValueError):
+            raise ValueError(f"{key}={raw!r} must be a number") from None
+        return None if v < 0 else v
+
+    if _rc_text("attack-adaptive-metric"):
+        adaptive_metric = _rc_text("attack-adaptive-metric")
+    if _rc_text("attack-adaptive-goal"):
+        adaptive_goal = _rc_text("attack-adaptive-goal").lower()
+        if adaptive_goal not in {"minimize", "below"}:
+            raise ValueError(f"attack-adaptive-goal={adaptive_goal!r} must be 'minimize' or 'below'")
+    if _rc_text("attack-adaptive-reward-source"):
+        adaptive_reward_source = _rc_text("attack-adaptive-reward-source").lower()
+        if adaptive_reward_source not in {"server", "client"}:
+            raise ValueError(f"attack-adaptive-reward-source={adaptive_reward_source!r} must be 'server' or 'client'")
+    _v = _rc_num("attack-adaptive-target", float)
+    if _v is not None:
+        adaptive_target = _v
+    _v = _rc_num("attack-adaptive-epsilon", float)
+    if _v is not None:
+        if _v > 1.0:
+            raise ValueError(f"attack-adaptive-epsilon={_v} must be between 0 and 1")
+        adaptive_epsilon = _v
+    _v = _rc_num("attack-adaptive-min-delta", float)
+    if _v is not None:
+        adaptive_min_delta = _v
+    _v = _rc_num("attack-adaptive-patience", int)
+    if _v is not None:
+        adaptive_patience = _v
+    _v = _rc_num("attack-adaptive-window", int)
+    if _v is not None:
+        if _v < 1:
+            raise ValueError(f"attack-adaptive-window={_v} must be at least 1")
+        adaptive_window = _v
+    _v = _rc_num("attack-adaptive-burn-in-rounds", int)
+    if _v is not None:
+        adaptive_burn_in_rounds = _v
+
     stealth_mode = bool(attack.get("stealth_mode", False))
     stealth_norm_quantile = get_float("stealth_norm_quantile", 0.9)
     stealth_norm_multiplier = get_float("stealth_norm_multiplier", 1.0)
@@ -486,6 +730,19 @@ def load_attack_config(*, run_config: Dict[str, Any]) -> AttackConfig:
             except Exception:
                 continue
         layer_intensity_multipliers = d2 or None
+
+    # Per-layer overrides from run_config: attack-layer-intensity-<attack-name> (e.g. attack-layer-intensity-sign-flip).
+    # A negative number (the default, -1) keeps the value from [tool.flwr.attack.layer_intensity_multipliers].
+    for _name in ATTACK_NAMES:
+        _key = "attack-layer-intensity-" + _name.replace("_", "-")
+        _raw = run_config.get(_key, -1)
+        try:
+            _val = float(_raw) if str(_raw).strip() != "" else -1.0
+        except (TypeError, ValueError):
+            raise ValueError(f"{_key}={_raw!r} must be a number") from None
+        if _val >= 0.0:
+            layer_intensity_multipliers = dict(layer_intensity_multipliers or {})
+            layer_intensity_multipliers[_name] = _val
 
     # Optional deterministic per-layer schedules
     lms_raw = attack.get("layer_multiplier_schedules")
@@ -842,6 +1099,9 @@ def load_attack_config(*, run_config: Dict[str, Any]) -> AttackConfig:
             pass
 
     weights_raw = (attack.get("weights") or {}) if isinstance(attack.get("weights"), dict) else {}
+    if str(run_config.get("attack-weights", "") or "").strip():
+        # Only takes effect with attack-preset="custom"; any other preset sets its own weights below.
+        weights_raw = parse_attack_weights(run_config.get("attack-weights"))
     weights: Dict[str, float] = {}
     for k, v in weights_raw.items():
         try:
@@ -866,9 +1126,9 @@ def load_attack_config(*, run_config: Dict[str, Any]) -> AttackConfig:
                     end_round=end_round,
                     attack_name=attack_name,
                     intensity_schedule=intensity_schedule,
-                    intensity_value=float(p.get("intensity_value", p.get("intensity", 1.0)) or 1.0),
+                    intensity_value=float(_opt(p, "intensity_value", _opt(p, "intensity", 1.0))),
                     intensity_start=float(p.get("intensity_start", 0.0) or 0.0),
-                    intensity_end=float(p.get("intensity_end", 1.0) or 1.0),
+                    intensity_end=float(_opt(p, "intensity_end", 1.0)),
                     step_points=[int(x) for x in (p.get("step_points") or [])]
                     if isinstance(p.get("step_points"), list)
                     else None,
@@ -876,8 +1136,8 @@ def load_attack_config(*, run_config: Dict[str, Any]) -> AttackConfig:
                     if isinstance(p.get("step_values"), list)
                     else None,
                     periodic_base=float(p.get("periodic_base", 0.0) or 0.0),
-                    periodic_amp=float(p.get("periodic_amp", 1.0) or 1.0),
-                    periodic_period=int(p.get("periodic_period", p.get("period", 10)) or 10),
+                    periodic_amp=float(_opt(p, "periodic_amp", 1.0)),
+                    periodic_period=int(_opt(p, "periodic_period", _opt(p, "period", 10))),
                     relative_to_update_norm=bool(p.get("relative_to_update_norm", False)),
                 )
             )
@@ -919,6 +1179,7 @@ def load_attack_config(*, run_config: Dict[str, Any]) -> AttackConfig:
     attacks = attack.get("attacks") or {}
     if not isinstance(attacks, dict):
         attacks = {}
+    attacks = apply_attack_params(attacks, run_config.get("attack-params"))
 
     gn = attacks.get("gaussian_noise") or {}
     sf = attacks.get("sign_flip") or {}
@@ -929,27 +1190,27 @@ def load_attack_config(*, run_config: Dict[str, Any]) -> AttackConfig:
 
     gaussian_noise = GaussianNoiseAttackConfig(
         enabled=bool((gn.get("enabled", True))),
-        sigma=float(gn.get("sigma", 0.5) or 0.5),
+        sigma=float(_opt(gn, "sigma", 0.5)),
         relative=bool(gn.get("relative", True)),
     )
     sign_flip = SignFlipAttackConfig(
         enabled=bool(sf.get("enabled", True)),
-        alpha=float(sf.get("alpha", 1.0) or 1.0),
+        alpha=float(_opt(sf, "alpha", 1.0)),
     )
     label_flip = LabelFlipAttackConfig(
         enabled=bool(lf.get("enabled", False)),
-        flip_rate=float(lf.get("flip_rate", 0.2) or 0.2),
+        flip_rate=float(_opt(lf, "flip_rate", 0.2)),
         targeted=bool(lf.get("targeted", False)),
         source_class=int(lf.get("source_class", 0) or 0),
         target_class=int(lf.get("target_class", 1) or 1),
     )
     backdoor = BackdoorAttackConfig(
         enabled=bool(bd.get("enabled", False)),
-        poison_rate=float(bd.get("poison_rate", 0.1) or 0.1),
+        poison_rate=float(_opt(bd, "poison_rate", 0.1)),
         target_label=int(bd.get("target_label", 0) or 0),
         trigger_type=str(bd.get("trigger_type", "patch") or "patch"),
-        patch_size=int(bd.get("patch_size", 4) or 4),
-        blend_alpha=float(bd.get("blend_alpha", 0.2) or 0.2),
+        patch_size=int(_opt(bd, "patch_size", 4)),
+        blend_alpha=float(_opt(bd, "blend_alpha", 0.2)),
     )
 
     alie = AlieAttackConfig(
@@ -958,7 +1219,7 @@ def load_attack_config(*, run_config: Dict[str, Any]) -> AttackConfig:
     )
     mean_shift = MeanShiftAttackConfig(
         enabled=bool(ms.get("enabled", False)),
-        beta=float(ms.get("beta", 1.0) or 1.0),
+        beta=float(_opt(ms, "beta", 1.0)),
     )
 
     # Apply preset last so it's a true override.
@@ -1158,6 +1419,9 @@ def load_attack_config(*, run_config: Dict[str, Any]) -> AttackConfig:
                 "mean_shift": 1.0,
             }
             return
+        raise ValueError(
+            f"Unknown attack preset {p!r}. Valid presets: {', '.join(sorted(VALID_ATTACK_PRESETS))}."
+        )
 
     apply_preset(preset)
 
@@ -1181,7 +1445,13 @@ def load_attack_config(*, run_config: Dict[str, Any]) -> AttackConfig:
     if not phases:
         phases = [AttackPhase(start_round=1, end_round=10**9, attack_name="none")]
 
-    return AttackConfig(
+    if adaptive_reward_source == "client" and str(adaptive_metric).strip() not in CLIENT_METRIC_MAP:
+        raise ValueError(
+            f"adaptive_metric={adaptive_metric!r} is not available with adaptive_reward_source='client' "
+            f"(malicious clients only report {sorted(CLIENT_METRIC_MAP)}). Use reward_source='server' or one of those metrics."
+        )
+
+    cfg_obj = AttackConfig(
         enabled=enabled,
         seed=seed,
         log_level=log_level,
@@ -1201,7 +1471,7 @@ def load_attack_config(*, run_config: Dict[str, Any]) -> AttackConfig:
         selection_mode=selection_mode,
         deterministic_per_round=bool(deterministic_per_round),
         sticky_rounds=int(max(1, sticky_rounds)) if int(sticky_rounds) > 0 else 1,
-        churn_fraction=float(max(0.0, min(1.0, churn_fraction))),
+        churn_fraction=float(churn_fraction),
         churn_min_replace=int(max(0, churn_min_replace)),
         cooldown_rounds=int(max(0, cooldown_rounds)),
         mode=mode,
@@ -1252,6 +1522,8 @@ def load_attack_config(*, run_config: Dict[str, Any]) -> AttackConfig:
 
         layer_multiplier_schedules=layer_multiplier_schedules,
     )
+    _validate_attack_values(cfg_obj)
+    return cfg_obj
 
 
 
@@ -1302,6 +1574,13 @@ def _stable_int_seed(seed: int, server_round: int, node_id: int, salt: int) -> i
     return int((seed * 1000003 + server_round * 9176 + node_id * 1315423911 + salt) & 0xFFFFFFFF)
 
 
+DEFENSE_SELECTION_HEADER = (
+    "round,defense_strategy,num_selected_by_defense,num_malicious_selected_by_defense,malicious_selected_fraction,"
+    "selected_client_ids,selected_client_numbers,stage,num_candidates,num_rejected,assumed_malicious_nodes,"
+    "num_to_select_configured,malicious_ground_truth\n"
+)
+
+
 class AttackRecorder:
     def __init__(self, *, artifact_dir: Path, resolved_config: Dict[str, Any], attack_config: AttackConfig):
         self.artifact_dir = artifact_dir
@@ -1316,12 +1595,14 @@ class AttackRecorder:
         self.jsonl_path = self.summaries_dir / "attack_log.jsonl"
         self.csv_path = self.summaries_dir / "attack_timeline.csv"
         self.defense_csv_path = self.summaries_dir / "defense_selection_by_round.csv"
+        self.execution_csv_path = self.summaries_dir / "round_execution.csv"
         self.attack_by_client_csv_path = self.summaries_dir / "attack_by_client_round.csv"
         self.summary_path = self.summaries_dir / "run_config_and_summary.json"
         self.md_path = self.summaries_dir / "attack_summary.md"
         self.attack_config = attack_config
         self.resolved_config = resolved_config
 
+        self.node_to_partition: Dict[int, int] = {}
         self.records: List[Dict[str, Any]] = []
         if not self.csv_path.exists():
             self.csv_path.write_text(
@@ -1331,7 +1612,7 @@ class AttackRecorder:
 
         if not self.defense_csv_path.exists():
             self.defense_csv_path.write_text(
-                "round,defense_strategy,num_selected_by_defense,num_malicious_selected_by_defense,malicious_selected_fraction,selected_client_ids,selected_client_numbers\n",
+                DEFENSE_SELECTION_HEADER,
                 encoding="utf-8",
             )
 
@@ -1358,7 +1639,10 @@ class AttackRecorder:
                     ids.add(int(x))
                 except Exception:
                     pass
-        return {cid: i + 1 for i, cid in enumerate(sorted(ids))}
+        known = getattr(self, "node_to_partition", None) or {}
+        if known and ids and all(int(c) in known for c in ids):
+            return {int(c): int(known[int(c)]) + 1 for c in ids}      # stable: partition id + 1
+        return {cid: i + 1 for i, cid in enumerate(sorted(ids))}      # legacy: rank among this run's node ids
 
     def _write_client_number_map_csv(self) -> None:
         m = self._client_number_map()
@@ -1555,8 +1839,69 @@ class AttackRecorder:
                 )
         p.write_text("".join(lines), encoding="utf-8")
 
+    EXECUTION_HEADER = (
+        "round,num_clients_total,num_selected,num_replies_ok,num_replies_error,designated_malicious,participating_malicious,"
+        "scheduled,executed,failed,executed_update,executed_data,designated_malicious_ids,executed_ids,failed_ids,skipped_reasons,"
+        "layers_scheduled,update_layers_applied,update_layers_overwritten,executed_label_flip,executed_backdoor,round_status\n"
+    )
+
+    @staticmethod
+    def _round_status(ex: Dict[str, Any]) -> str:
+        """ok = every selected client replied; partial = some replies failed; no_replies = none succeeded."""
+        if int(ex.get("num_selected", 0)) > 0 and int(ex.get("num_replies_ok", 0)) == 0:
+            return "no_replies"
+        return "partial" if int(ex.get("num_replies_error", 0)) > 0 else "ok"
+
+    def _write_execution_row(self, rec: Dict[str, Any]) -> None:
+        ex = rec.get("execution")
+        if not isinstance(ex, dict):
+            return
+        if not self.execution_csv_path.exists():
+            self.execution_csv_path.write_text(self.EXECUTION_HEADER, encoding="utf-8")
+        nums = self._client_number_map()          # logical client numbers, same numbering as the other CSVs
+        j = lambda xs: ";".join(str(nums.get(int(x), int(x))) for x in xs)
+        reasons = ";".join(f"{k}:{v}" for k, v in sorted((ex.get("skipped_update_reasons") or {}).items()))
+        with self.execution_csv_path.open("a", encoding="utf-8") as f:
+            f.write(
+                f"{int(rec.get('round', 0))},{ex['num_clients_total']},{ex['num_selected']},{ex['num_replies_ok']},{ex['num_replies_error']},"
+                f"{len(ex['designated_malicious_ids'])},{len(ex['participating_malicious_ids'])},{len(ex['scheduled_ids'])},"
+                f"{len(ex['executed_ids'])},{len(ex['failed_ids'])},{len(ex['executed_update_ids'])},{len(ex['executed_data_ids'])},"
+                f"{j(ex['designated_malicious_ids'])},{j(ex['executed_ids'])},{j(ex['failed_ids'])},{reasons},"
+                f"{'+'.join(ex.get('layers_scheduled') or [])},{'+'.join(ex.get('update_layers_applied') or [])},"
+                f"{'+'.join(ex.get('update_layers_overwritten') or [])},{j(ex.get('executed_label_flip_ids') or [])},"
+                f"{j(ex.get('executed_backdoor_ids') or [])},{self._round_status(ex)}\n"
+            )
+
+    def execution_summary(self) -> Dict[str, Any]:
+        """Run-level view of scheduled vs executed behaviour (written into run_config_and_summary.json)."""
+        des = exe = fail = ok_total = err_total = 0
+        rounds_with_designated = rounds_fully_executed = 0
+        for r in self.records:
+            ex = r.get("execution")
+            if not isinstance(ex, dict):
+                continue
+            d, e = len(ex["designated_malicious_ids"]), len(ex["executed_ids"])
+            des += d; exe += e; fail += len(ex["failed_ids"])
+            ok_total += int(ex["num_replies_ok"]); err_total += int(ex["num_replies_error"])
+            if d:
+                rounds_with_designated += 1
+                rounds_fully_executed += 1 if e >= d else 0
+        reply_fail = err_total / max(1, ok_total + err_total)
+        executed_frac = (exe / des) if des else None
+        return {
+            "designated_malicious_client_rounds": des, "executed_client_rounds": exe, "failed_client_rounds": fail,
+            "executed_fraction_of_designated": executed_frac,
+            "rounds_with_designated": rounds_with_designated, "rounds_fully_executed": rounds_fully_executed,
+            "client_reply_failure_rate": reply_fail,
+            # Documented rule: an attack result is only attributable to the configured attack when at least 90% of the
+            # designated malicious client-rounds executed and at most 10% of all client replies failed.
+            "valid_for_attack_claims": bool(des > 0 and executed_frac is not None and executed_frac >= 0.9 and reply_fail <= 0.1),
+            "rule": "executed_fraction_of_designated >= 0.9 and client_reply_failure_rate <= 0.1",
+        }
+
     def log_round(self, rec: Dict[str, Any]) -> None:
         self.records.append(rec)
+        self._write_execution_row(rec)
         with self.jsonl_path.open("a", encoding="utf-8") as f:
             f.write(json.dumps(rec, sort_keys=True) + "\n")
 
@@ -1747,6 +2092,7 @@ class AttackRecorder:
             "attack_frequency": attack_counts,
             "per_round_malicious_counts": mal_counts,
             "ever_malicious_client_ids": sorted(ever_malicious),
+            "attack_execution_summary": self.execution_summary(),
             "defense_selection_summary": {
                 "rounds_with_any_malicious_selected": int(defense_rounds_with_any_mal),
                 "total_selected_by_defense": int(defense_total_selected),
@@ -2116,13 +2462,20 @@ class AttackEngine:
 
         # Adaptive-mode bookkeeping (uses server evaluation metrics as feedback)
         self._attack_name_by_round: Dict[int, str] = {}
-        self._eval_metrics_by_round: Dict[int, Dict[str, float]] = {}
+        # Observations are kept per SOURCE so one can never overwrite the other (audit H7).
+        self._server_metrics_by_round: Dict[int, Dict[str, float]] = {}   # round -> all server eval metrics
+        self._client_metric_by_round: Dict[int, float] = {}               # round -> mean over malicious clients of the adaptive metric
+        self._reward_rows: List[Dict[str, Any]] = []
+        self._reward_logged_rounds: set = set()
         self._adaptive_rewards_by_attack: Dict[str, List[float]] = {}
         self._adaptive_current_attack: Optional[str] = None
         self._adaptive_consecutive_fails: int = 0
 
         # Cache per-round plan so configure_train and aggregate_train are consistent.
         self._round_plan: Dict[int, Dict[str, Any]] = {}
+        # Logical client identity (audit H8): Flower node ids are random per run, the partition id is not.
+        # Cohorts, cooldowns, seeds and client numbers are all keyed on the partition id once the handshake has run.
+        self._node_to_partition: Dict[int, int] = {}
         # Per-round per-client attack assignments from configure_train.
         self._client_attack_by_round: Dict[int, Dict[int, Dict[str, Any]]] = {}
 
@@ -2148,6 +2501,96 @@ class AttackEngine:
                     )
         except Exception:
             self._defense_filter_csv_path = None
+
+    def record_defense_decision(
+        self,
+        *,
+        server_round: int,
+        defense: str,
+        stage: str,
+        candidate_ids: List[int],
+        selected_ids: List[int],
+        assumed_malicious_nodes: int,
+        num_to_select_configured: int,
+    ) -> None:
+        """Record what a selection defense REALLY selected (called with values captured from its own selection function).
+
+        Ground truth used for the malicious count is the round's DESIGNATED malicious set from the attack plan. It is
+        an observation for evaluation only; it is never given to the defense.
+        """
+        r = int(server_round)
+        plan = self._round_plan.get(r, {}) or {}
+        designated = {int(x) for x in (plan.get("malicious_client_ids") or [])}
+        selected = [int(x) for x in dict.fromkeys(selected_ids)]
+        candidates = [int(x) for x in dict.fromkeys(candidate_ids)]
+        rejected = [c for c in candidates if c not in set(selected)]
+        n_mal = sum(1 for x in selected if x in designated)
+        frac = (n_mal / len(selected)) if selected else 0.0
+        if self.recorder is not None:
+            nums = self.recorder._client_number_map()
+        else:                                   # clean run: same numbering rule (partition id + 1) without a recorder
+            nums = {n: p + 1 for n, p in self._node_to_partition.items()}
+        sel_nums = ";".join(str(nums[c]) for c in selected if c in nums)
+        if self.artifact_dir is not None:
+            path = self.artifact_dir / "summaries" / "defense_selection_by_round.csv"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if not path.exists():
+                path.write_text(DEFENSE_SELECTION_HEADER, encoding="utf-8")
+            with path.open("a", encoding="utf-8") as f:
+                f.write(f"{r},{defense},{len(selected)},{n_mal},{frac:.10g},{';'.join(str(c) for c in selected)},{sel_nums},"
+                        f"{stage},{len(candidates)},{len(rejected)},{int(assumed_malicious_nodes)},{int(num_to_select_configured)},"
+                        f"{'designated' if self.attack_config.enabled else 'none (clean run)'}\n")
+        self.log_defense_filter_round(server_round=r, mode=defense, num_before=len(candidates),
+                                      kept_client_ids=selected, rejected_client_ids=rejected)
+        self._write_detection_row(r, defense, stage, candidates, rejected, designated)
+
+    DETECTION_HEADER = ("round,defense,stage,ground_truth,tp,fp,tn,fn,precision,recall,false_positive_rate,f1,"
+                        "malicious_candidates,honest_candidates\n")
+    WEIGHT_SHARE_HEADER = ("round,defense,ground_truth,num_clients,num_malicious,malicious_weight_share,malicious_count_share,"
+                           "malicious_influence_ratio,derived_flag_ratio,derived_tp,derived_fp,derived_tn,derived_fn,"
+                           "derived_precision,derived_recall,derived_false_positive_rate\n")
+
+    @staticmethod
+    def _cell(v: Any) -> str:
+        return "" if v is None else (f"{v:.10g}" if isinstance(v, float) else str(v))
+
+    def _append_summary_row(self, filename: str, header: str, cells: List[Any]) -> None:
+        if self.artifact_dir is None:
+            return
+        try:
+            path = self.artifact_dir / "summaries" / filename
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if not path.exists():
+                path.write_text(header, encoding="utf-8")
+            with path.open("a", encoding="utf-8") as f:
+                f.write(",".join(self._cell(c) for c in cells) + "\n")
+        except OSError as exc:
+            self.record_warning(kind="log_write_failed", message=f"could not write {filename}: {exc}")
+
+    def _write_detection_row(self, server_round: int, defense: str, stage: str, candidates: List[int],
+                             rejected: List[int], designated: set) -> None:
+        """Real accept/reject decision -> detection metrics against this round's designated malicious clients."""
+        from pytorchexample.detection_metrics import decision_metrics
+        m = decision_metrics(candidates, rejected, designated)
+        gt = "designated" if self.attack_config.enabled else "none (clean run)"
+        self._append_summary_row("defense_detection_by_round.csv", self.DETECTION_HEADER,
+                                 [server_round, defense, stage, gt, m["tp"], m["fp"], m["tn"], m["fn"], m["precision"],
+                                  m["recall"], m["false_positive_rate"], m["f1"], m["malicious_candidates"],
+                                  m["honest_candidates"]])
+
+    def record_weight_share(self, *, server_round: int, defense: str, weights_by_client: Dict[int, float]) -> None:
+        """Continuous (re-weighting) defenses: malicious weight share plus a DERIVED hard decision (see detection_metrics)."""
+        from pytorchexample.detection_metrics import weight_share_metrics
+        plan = self._round_plan.get(int(server_round), {}) or {}
+        designated = {int(x) for x in (plan.get("malicious_client_ids") or [])}
+        flag_ratio = float(self.run_config.get("detection-flag-ratio", 0.5))
+        m = weight_share_metrics(weights_by_client, designated, flag_ratio=flag_ratio)
+        gt = "designated" if self.attack_config.enabled else "none (clean run)"
+        self._append_summary_row("defense_weight_share_by_round.csv", self.WEIGHT_SHARE_HEADER,
+                                 [int(server_round), defense, gt, m["num_clients"], m["num_malicious"],
+                                  m["malicious_weight_share"], m["malicious_count_share"], m["malicious_influence_ratio"],
+                                  m["derived_flag_ratio"], m["derived_tp"], m["derived_fp"], m["derived_tn"], m["derived_fn"],
+                                  m["derived_precision"], m["derived_recall"], m["derived_false_positive_rate"]])
 
     def log_defense_filter_round(
         self,
@@ -2307,7 +2750,7 @@ class AttackEngine:
             layers = [str(x).strip().lower().replace("-", "_") for x in raw if str(x).strip()]
         elif layering_mode == "sample_k":
             # Sample K unique enabled attacks per round, using configured weights.
-            k = int(getattr(cfg, "layered_k", 2) or 2)
+            k = int(getattr(cfg, "layered_k", 2))
             k = int(max(1, k))
             weights = {str(k2).strip().lower(): float(v2) for k2, v2 in (cfg.weights or {}).items()}
             pool = [a for a in self._candidate_attacks() if a not in {"none", "off", "disabled"}]
@@ -2483,7 +2926,7 @@ class AttackEngine:
         # If we already hit the target (goal="below"), back off to "none".
         if str(cfg.adaptive_goal).strip().lower() == "below":
             mk = str(cfg.adaptive_metric).strip()
-            last = self._eval_metrics_by_round.get(int(server_round) - 1, {}).get(mk)
+            last = self._observed_metric(int(server_round) - 1, mk)
             if last is not None and float(last) <= float(cfg.adaptive_target):
                 return "none"
 
@@ -2528,72 +2971,114 @@ class AttackEngine:
 
         return str(best).strip().lower()
 
+    def record_warning(self, *, kind: str, message: str, server_round: Optional[int] = None) -> None:
+        """Make a runtime problem visible: print it and append it to summaries/runtime_warnings.csv."""
+        print(f"[Runtime] WARNING {kind}: {message}")
+        if self.artifact_dir is None:
+            return
+        path = self.artifact_dir / "summaries" / "runtime_warnings.csv"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if not path.exists():
+            path.write_text("round,kind,message\n", encoding="utf-8")
+        safe = str(message).replace(",", ";").replace("\n", " ")
+        with path.open("a", encoding="utf-8") as f:
+            f.write(f"{'' if server_round is None else int(server_round)},{kind},{safe}\n")
+
+    def _reward_source(self) -> str:
+        return str(self.attack_config.adaptive_reward_source).strip().lower()
+
+    def _observed_metric(self, rnd: int, metric_key: str) -> Optional[float]:
+        """The adaptive metric as observed at `rnd` through the CONFIGURED reward source only."""
+        if self._reward_source() == "client":
+            return self._client_metric_by_round.get(int(rnd))
+        return self._server_metrics_by_round.get(int(rnd), {}).get(metric_key)
+
+    def _credit_reward(self, *, r: int, metric_key: str, cur: Optional[float], prev: Optional[float], reason_if_missing: str) -> None:
+        """Turn two observations into a reward for the arm that was played in round r.
+
+        No reward is created when either observation is missing (never a fabricated value).
+        Reward is the change in the metric in the attacker's favour: a drop for accuracy-like
+        metrics, a rise for loss / backdoor_asr.
+        """
+        attack_used = str(self._attack_name_by_round.get(r, "none") or "none").strip().lower()
+        row = {"round": r, "attack_used": attack_used, "source": self._reward_source(), "metric": metric_key,
+               "previous": prev, "current": cur, "reward": None, "observed": 0, "reason": reason_if_missing,
+               "consecutive_fails": self._adaptive_consecutive_fails}
+        if cur is not None and prev is not None:
+            wants_up = metric_key in ATTACKER_WANTS_INCREASE
+            reward = (float(cur) - float(prev)) if wants_up else (float(prev) - float(cur))
+            row.update(reward=reward, observed=1, reason="ok")
+            self._adaptive_rewards_by_attack.setdefault(attack_used, []).append(float(reward))
+            if self._adaptive_current_attack is None:
+                self._adaptive_current_attack = attack_used
+            if attack_used == self._adaptive_current_attack:
+                if float(reward) < float(self.attack_config.adaptive_min_delta):
+                    self._adaptive_consecutive_fails += 1
+                else:
+                    self._adaptive_consecutive_fails = 0
+            else:
+                # Switching attacks resets the fail counter.
+                self._adaptive_current_attack = attack_used
+                self._adaptive_consecutive_fails = 0
+            row["consecutive_fails"] = self._adaptive_consecutive_fails
+        self._reward_logged_rounds.add(r)
+        self._reward_rows.append(row)
+        self._append_reward_observation(row)
+        if row["observed"]:
+            self._write_adaptive_bandit_state(server_round=r)
+
+    def _append_reward_observation(self, row: Dict[str, Any]) -> None:
+        if self.artifact_dir is None or str(self.attack_config.mode).strip().lower() != "adaptive":
+            return
+        path = self.artifact_dir / "summaries" / "adaptive_reward_observations.csv"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        cols = ["round", "attack_used", "source", "metric", "previous", "current", "reward", "observed", "reason", "consecutive_fails"]
+        if not path.exists():
+            path.write_text(",".join(cols) + "\n", encoding="utf-8")
+        fmt = lambda v: "" if v is None else (f"{v:.10g}" if isinstance(v, float) else str(v))
+        with path.open("a", encoding="utf-8") as f:
+            f.write(",".join(fmt(row[c]) for c in cols) + "\n")
+
     def observe_server_evaluate(self, *, server_round: int, metrics: Any) -> None:
-        """Provide server-side evaluation metrics for adaptive attack selection."""
+        """Record server-side evaluation metrics; with reward_source='server' also credit the reward.
+
+        With reward_source='client' the server metrics are stored but never used as a reward; this call
+        only closes the round: if no malicious client was evaluated, the round is logged as unobserved.
+        """
 
         r = int(server_round)
         if metrics is None:
             return
 
-        # Normalize MetricRecord/dict-like into float dict.
         md: Dict[str, float] = {}
-        try:
-            if isinstance(metrics, dict):
-                items = metrics.items()
-            else:
-                items = [(k, metrics[k]) for k in metrics.keys()]  # type: ignore[attr-defined]
-            for k, v in items:
-                try:
-                    md[str(k)] = float(v)
-                except Exception:
-                    continue
-        except Exception:
-            return
-
-        self._eval_metrics_by_round[r] = dict(md)
-
-        if str(self.attack_config.adaptive_reward_source).strip().lower() == "client":
-            return
+        items = metrics.items() if isinstance(metrics, dict) else [(k, metrics[k]) for k in metrics.keys()]  # type: ignore[attr-defined]
+        for k, v in items:
+            try:
+                md[str(k)] = float(v)
+            except (TypeError, ValueError):
+                continue  # non-numeric entries are not metrics
+        self._server_metrics_by_round[r] = dict(md)
 
         metric_key = str(self.attack_config.adaptive_metric).strip() or "accuracy"
-        cur = md.get(metric_key)
-        if cur is None:
+        if self._reward_source() == "client":
+            if r >= 1 and r not in self._reward_logged_rounds:
+                self._credit_reward(r=r, metric_key=metric_key, cur=None, prev=None,
+                                    reason_if_missing="no_malicious_client_evaluated_this_round")
             return
-
-        prev = self._eval_metrics_by_round.get(r - 1, {}).get(metric_key)
-        if prev is None:
-            # First observation: reward encourages low metric.
-            reward = -float(cur)
+        if r < 1:
+            return  # round 0 is the untouched initial model: it only serves as the baseline observation
+        cur = md.get(metric_key)
+        prev = self._observed_metric(r - 1, metric_key)
+        if cur is None:
+            reason = "metric_not_reported_by_server"
+        elif prev is None:
+            reason = "no_previous_observation"
         else:
-            # Reward is drop in the metric (positive means we reduced it).
-            reward = float(prev) - float(cur)
+            reason = "ok"
+        self._credit_reward(r=r, metric_key=metric_key, cur=cur, prev=prev, reason_if_missing=reason)
 
-        attack_used = str(self._attack_name_by_round.get(r, "none") or "none").strip().lower()
-        self._adaptive_rewards_by_attack.setdefault(attack_used, []).append(float(reward))
-
-        # Update "try something else" heuristic.
-        if self._adaptive_current_attack is None:
-            self._adaptive_current_attack = attack_used
-
-        if attack_used == self._adaptive_current_attack:
-            min_delta = float(self.attack_config.adaptive_min_delta)
-            if float(reward) < float(min_delta):
-                self._adaptive_consecutive_fails += 1
-            else:
-                self._adaptive_consecutive_fails = 0
-        else:
-            # Switching attacks resets the fail counter.
-            self._adaptive_current_attack = attack_used
-            self._adaptive_consecutive_fails = 0
-
-        self._write_adaptive_bandit_state(server_round=r)
-
-    # Metric name mapping: adaptive_metric uses server-side names, clients use
-    # their own keys.  This dict translates when reward_source == "client".
-    _CLIENT_METRIC_MAP: Dict[str, str] = {
-        "accuracy": "eval_acc",
-        "loss": "eval_loss",
-    }
+    # Kept as an alias: older code/tests referred to the class attribute.
+    _CLIENT_METRIC_MAP: Dict[str, str] = CLIENT_METRIC_MAP
 
     def observe_malicious_client_evaluate(
         self,
@@ -2601,51 +3086,22 @@ class AttackEngine:
         server_round: int,
         malicious_client_metrics: Dict[int, Dict[str, float]],
     ) -> None:
-        """Compute adaptive reward from malicious clients' local evaluation."""
-
-        if not malicious_client_metrics:
-            return
+        """Credit the reward from the malicious clients' own evaluation (reward_source='client')."""
 
         r = int(server_round)
-        metric_key = str(self.attack_config.adaptive_metric).strip() or "accuracy"
-        client_key = self._CLIENT_METRIC_MAP.get(metric_key, metric_key)
-
-        values: List[float] = []
-        for _cid, md in malicious_client_metrics.items():
-            v = md.get(client_key)
-            if v is not None:
-                values.append(float(v))
-
-        if not values:
+        if self._reward_source() != "client":
             return
+        metric_key = str(self.attack_config.adaptive_metric).strip() or "accuracy"
+        client_key = CLIENT_METRIC_MAP[metric_key]          # validated in load_attack_config
 
+        values = [float(md[client_key]) for md in (malicious_client_metrics or {}).values() if md.get(client_key) is not None]
+        if not values:
+            return  # nothing observed: observe_server_evaluate closes the round as unobserved
         mean_metric = sum(values) / len(values)
-
-        self._eval_metrics_by_round[r] = {metric_key: mean_metric}
-
-        prev = self._eval_metrics_by_round.get(r - 1, {}).get(metric_key)
-        if prev is None:
-            reward = -float(mean_metric)
-        else:
-            reward = float(prev) - float(mean_metric)
-
-        attack_used = str(self._attack_name_by_round.get(r, "none") or "none").strip().lower()
-        self._adaptive_rewards_by_attack.setdefault(attack_used, []).append(float(reward))
-
-        if self._adaptive_current_attack is None:
-            self._adaptive_current_attack = attack_used
-
-        if attack_used == self._adaptive_current_attack:
-            min_delta = float(self.attack_config.adaptive_min_delta)
-            if float(reward) < float(min_delta):
-                self._adaptive_consecutive_fails += 1
-            else:
-                self._adaptive_consecutive_fails = 0
-        else:
-            self._adaptive_current_attack = attack_used
-            self._adaptive_consecutive_fails = 0
-
-        self._write_adaptive_bandit_state(server_round=r)
+        self._client_metric_by_round[r] = mean_metric
+        prev = self._client_metric_by_round.get(r - 1)
+        self._credit_reward(r=r, metric_key=metric_key, cur=mean_metric, prev=prev,
+                            reason_if_missing="no_previous_client_observation")
 
     def _write_adaptive_bandit_state(self, *, server_round: int) -> None:
         """Write per-attack bandit state to summaries/adaptive_bandit_state.csv."""
@@ -2686,6 +3142,23 @@ class AttackEngine:
         if lines:
             with csv_path.open("a", encoding="utf-8") as f:
                 f.writelines(lines)
+
+    def set_node_partition_map(self, mapping: Dict[int, int]) -> None:
+        """Install the node-id -> partition-id mapping learned from the startup identity handshake."""
+        self._node_to_partition = {int(n): int(p) for n, p in mapping.items()}
+        if self.recorder is not None:
+            self.recorder.node_to_partition = dict(self._node_to_partition)
+        if self.artifact_dir is not None:
+            path = self.artifact_dir / "summaries" / "client_identity_map.csv"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            lines = ["node_id,partition_id,client_number\n"]
+            for n, part in sorted(self._node_to_partition.items(), key=lambda kv: kv[1]):
+                lines.append(f"{n},{part},{part + 1}\n")
+            path.write_text("".join(lines), encoding="utf-8")
+
+    def _logical_id(self, node_id: int) -> int:
+        """Stable logical client id: the data partition id when known, else the (run-specific) node id."""
+        return int(self._node_to_partition.get(int(node_id), int(node_id)))
 
     def plan_round(self, *, server_round: int, selected_client_ids: List[int]) -> Dict[str, Any]:
         """Plan the attack for this round once and cache it.
@@ -2732,20 +3205,24 @@ class AttackEngine:
             malicious_fraction_used = max(0.0, min(1.0, malicious_fraction_used))
             malicious_k_target = int(math.ceil(malicious_fraction_used * float(len(selected_client_ids))))
 
-        malicious_ids = (
+        # Cohort selection runs on LOGICAL ids (partition ids), so the same seed gives the same malicious data
+        # partitions in every run; the result is mapped back to this run's node ids.
+        node_by_logical = {self._logical_id(n): int(n) for n in selected_client_ids}
+        malicious_logical = (
             self._select_malicious(
                 server_round=r,
-                selected_client_ids=list(selected_client_ids),
+                selected_client_ids=sorted(node_by_logical),
                 k=malicious_k_target,
             )
             if (attack_active and malicious_k_target > 0)
             else []
         )
+        malicious_ids = [node_by_logical[int(l)] for l in malicious_logical if int(l) in node_by_logical]
 
-        # Track for cooldown/churn policies.
-        for cid in malicious_ids:
-            self._malicious_last_round[int(cid)] = int(r)
-        self._prev_round_malicious = [int(x) for x in malicious_ids]
+        # Track for cooldown/churn policies (logical ids).
+        for lid in malicious_logical:
+            self._malicious_last_round[int(lid)] = int(r)
+        self._prev_round_malicious = [int(x) for x in malicious_logical]
 
         plan = {
             "round": r,
@@ -2757,6 +3234,7 @@ class AttackEngine:
             "attack_active": bool(attack_active),
             "selected_client_ids": [int(x) for x in selected_client_ids],
             "malicious_client_ids": [int(x) for x in malicious_ids],
+            "malicious_partition_ids": [int(self._logical_id(x)) for x in malicious_ids],
             "malicious_fraction_used": float(malicious_fraction_used),
             "malicious_k_target": int(malicious_k_target),
         }
@@ -2817,7 +3295,7 @@ class AttackEngine:
         _set("attack_enabled", int(1 if bool(self.attack_config.enabled) else 0))
         _set("attack_seed", int(self.attack_config.seed))
         _set("attack_server_round", int(server_round))
-        _set("attack_client_id", int(client_id))
+        _set("attack_client_id", int(self._logical_id(client_id)))
         _set("attack_is_malicious", int(1 if bool(is_mal) else 0))
         _set("attack_name", str(attack_name))
         _set("attack_layers", ";".join([str(a).strip().lower() for a in attack_layers if str(a).strip()]))
@@ -3016,7 +3494,7 @@ class AttackEngine:
             return list(present)
 
         if cfg.selection_mode in {"sticky_k", "sticky-window", "sticky_window"}:
-            sticky_rounds = int(getattr(cfg, "sticky_rounds", 5) or 5)
+            sticky_rounds = int(getattr(cfg, "sticky_rounds", 5))
             sticky_rounds = int(max(1, sticky_rounds))
             start = self._sticky_k_window_start
             if start is None:
@@ -3057,7 +3535,7 @@ class AttackEngine:
             return list(present)
 
         if cfg.selection_mode in {"churn", "rotate", "rotating"}:
-            churn_fraction = float(getattr(cfg, "churn_fraction", 0.3) or 0.3)
+            churn_fraction = float(getattr(cfg, "churn_fraction", 0.3))
             churn_fraction = float(max(0.0, min(1.0, churn_fraction)))
             min_replace = int(getattr(cfg, "churn_min_replace", 1) or 0)
             min_replace = int(max(0, min_replace))
@@ -3250,6 +3728,8 @@ class AttackEngine:
         delta_norms_post_malicious: Dict[int, float] = {}
         non_finite_clients: set[int] = set()
         non_finite_post_clients: set[int] = set()
+        executed_update_ids: set[int] = set()      # designated clients whose update was really modified
+        skipped_update_reasons: Dict[int, str] = {}
         total_params = 0
 
         def percentile(values: List[float], q: float) -> float:
@@ -3346,6 +3826,9 @@ class AttackEngine:
 
         # Apply update poisoning layers on malicious replies (can be multiple)
         update_layers = [a for a in attack_layers if a in {"gaussian_noise", "sign_flip", "alie", "mean_shift", "meanshift"}]
+        if update_layers and malicious_set and current is None:
+            for _n in malicious_set:
+                skipped_update_reasons[int(_n)] = "no_global_state_available"
         if update_layers and current is not None and malicious_set:
             denom = float(math.sqrt(max(1, total_params)))
             baseline = float(update_norm_median)
@@ -3500,6 +3983,7 @@ class AttackEngine:
                     arr = msg.content["arrays"]
                     st = arr.to_torch_state_dict()
                 except Exception:
+                    skipped_update_reasons[int(node_id)] = "reply_has_no_arrays"
                     continue
 
                 # Apply update-poisoning layers sequentially.
@@ -3529,7 +4013,7 @@ class AttackEngine:
                     if layer in {"gaussian_noise", "sign_flip"}:
                         salt = 123 if layer == "gaussian_noise" else 456
                         gen = torch.Generator(device="cpu")
-                        gen.manual_seed(_stable_int_seed(cfg.seed, server_round, node_id, salt))
+                        gen.manual_seed(_stable_int_seed(cfg.seed, server_round, self._logical_id(node_id), salt))
                         new_state2: Dict[str, torch.Tensor] = {}
                         for k, t_client in st_cur.items():
                             t_global = current.get(k)
@@ -3558,6 +4042,7 @@ class AttackEngine:
 
                 # Write back final state and compute post norm
                 msg.content["arrays"] = ArrayRecord(st_cur)
+                executed_update_ids.add(int(node_id))
                 s2_post2 = 0.0
                 non_finite_post = False
                 for k, t_client in st_cur.items():
@@ -3580,72 +4065,47 @@ class AttackEngine:
         if delta_norms_post_malicious:
             update_norm_max_mal_post = float(max(delta_norms_post_malicious.values()))
 
-        # Best-effort: infer which client updates the defense would select (post-attack)
-        # so we can quantify "malicious slip-through" without relying on aggregated client metrics.
+        # Defense decisions are NOT inferred here. They are recorded from the defense's real execution by
+        # `record_defense_decision` (called by the strategy after aggregation). See audit H3/H4.
         defense_selection: Dict[str, Any] = {}
-        try:
-            strategy_name = str(self.run_config.get("strategy", "") or "").strip().lower()
-            if strategy_name in {"multikrum", "multi-krum", "krum", "bulyan"}:
-                from flwr.serverapp.strategy.multikrum import select_multikrum
 
-                num_mal_assumed = int(self.run_config.get("num-malicious-nodes", 0) or 0)
-                if strategy_name == "krum":
-                    num_nodes_to_select = 1
-                else:
-                    num_nodes_to_select = int(self.run_config.get("num-nodes-to-select", 1) or 1)
-
-                contents: List[Any] = []
-                content_to_src: Dict[int, int] = {}
-                for msg in replies:
-                    try:
-                        content = msg.content
-                    except Exception:
-                        continue
-                    try:
-                        src = int(getattr(getattr(msg, "metadata", None), "src_node_id", -1) or -1)
-                    except Exception:
-                        src = -1
-                    contents.append(content)
-                    content_to_src[id(content)] = int(src)
-
-                selected_contents = select_multikrum(
-                    contents,
-                    num_malicious_nodes=int(num_mal_assumed),
-                    num_nodes_to_select=int(max(1, num_nodes_to_select)),
-                )
-
-                selected_ids: List[int] = []
-                for c in selected_contents:
-                    src = content_to_src.get(id(c))
-                    if src is None or int(src) < 0:
-                        continue
-                    selected_ids.append(int(src))
-
-                # De-duplicate while preserving order
-                seen_sel: set[int] = set()
-                selected_ids_uniq: List[int] = []
-                for x in selected_ids:
-                    if int(x) in seen_sel:
-                        continue
-                    seen_sel.add(int(x))
-                    selected_ids_uniq.append(int(x))
-
-                num_selected = int(len(selected_ids_uniq))
-                num_mal_selected = int(sum(1 for x in selected_ids_uniq if int(x) in malicious_set))
-                frac_mal_selected = float(num_mal_selected) / float(num_selected) if num_selected > 0 else 0.0
-
-                defense_selection = {
-                    "defense_strategy": "krum" if strategy_name == "krum" else ("bulyan" if strategy_name == "bulyan" else "multikrum"),
-                    "num_selected": int(num_selected),
-                    "num_malicious_selected": int(num_mal_selected),
-                    "malicious_selected_fraction": float(frac_mal_selected),
-                    "selected_client_ids": [int(x) for x in selected_ids_uniq],
-                }
-        except Exception:
-            defense_selection = {}
+        # Execution accounting (audit H6). "Scheduled" is the plan; "executed" needs evidence:
+        # update attacks: the reply was really modified here; data attacks: the client reported poisoned examples.
+        ok_ids: set[int] = set()
+        err_ids: set[int] = set()
+        for _m in replies:
+            _nid = int(getattr(getattr(_m, "metadata", None), "src_node_id", -1) or -1)
+            _has_err = getattr(_m, "has_error", None)
+            (err_ids if (callable(_has_err) and _has_err()) else ok_ids).add(_nid)
+        designated = {int(x) for x in malicious_set}
+        data_layers = {a for a in attack_layers if a in {"label_flip", "backdoor"}}
+        executed_data_ids = {int(n) for n, v in poison_by_client.items() if int(n) in designated and int(v.get("poisoned_examples", 0) or 0) > 0} if data_layers else set()
+        scheduled = set(designated) if bool(attack_active) else set()
+        executed = (executed_update_ids & designated) | executed_data_ids
+        execution = {
+            "num_clients_total": int(self.run_config.get("num-total-clients", 0) or 0),
+            "num_selected": int(len(selected_client_ids)),
+            "num_replies_ok": int(len(ok_ids)), "num_replies_error": int(len(err_ids)),
+            "designated_malicious_ids": sorted(designated),
+            "participating_malicious_ids": sorted(designated & ok_ids),
+            "scheduled_ids": sorted(scheduled),
+            "executed_ids": sorted(executed),
+            "executed_update_ids": sorted(executed_update_ids & designated),
+            "executed_data_ids": sorted(executed_data_ids),
+            "failed_ids": sorted(designated - ok_ids),
+            "skipped_update_reasons": {str(k): v for k, v in skipped_update_reasons.items()},
+            "submitted_ok_ids": sorted(ok_ids),
+            # Per-component record for stacked attacks (a single attack is just a one-element list).
+            "layers_scheduled": [str(a) for a in attack_layers if str(a) not in {"none", "off", "disabled"}],
+            "update_layers_applied": [str(a) for a in update_layers] if executed_update_ids & designated else [],
+            "update_layers_overwritten": _overwritten_update_layers(update_layers) if (executed_update_ids & designated) else [],
+            "executed_label_flip_ids": sorted(int(n) for n, v in poison_by_client.items() if int(n) in designated and int(v.get("poisoned_label_flip_examples", 0) or 0) > 0),
+            "executed_backdoor_ids": sorted(int(n) for n, v in poison_by_client.items() if int(n) in designated and int(v.get("poisoned_backdoor_examples", 0) or 0) > 0),
+        }
 
         # Record what happened
         rec: Dict[str, Any] = {
+            "execution": execution,
             "round": int(server_round),
             "selected_client_ids": [int(x) for x in selected_client_ids],
             "malicious_client_ids": [int(x) for x in sorted(malicious_set)],
@@ -3882,7 +4342,7 @@ def _infer_from_hf(
         return None
 
     # Apply explicit overrides first
-    label_key = overrides.get("label-key") or overrides.get("dataset-label-key")
+    label_key = overrides.get("label-key")
     if not label_key:
         label_key = first_existing(
             [
@@ -3902,13 +4362,13 @@ def _infer_from_hf(
 
     modality = str(modality_hint or "auto").strip().lower()
     if modality == "auto":
-        if (overrides.get("image-key") or overrides.get("dataset-image-key")) or first_existing(
+        if (overrides.get("image-key")) or first_existing(
             ["img", "image"]
         ):
             modality = "vision"
-        elif (overrides.get("audio-key") or overrides.get("dataset-audio-key")) or "audio" in columns:
+        elif (overrides.get("audio-key")) or "audio" in columns:
             modality = "audio"
-        elif (overrides.get("text-key") or overrides.get("dataset-text-key")) or first_existing(
+        elif (overrides.get("text-key")) or first_existing(
             ["text", "sentence", "review", "content", "question", "prompt"]
         ):
             modality = "text"
@@ -3916,7 +4376,7 @@ def _infer_from_hf(
             modality = "tabular"
 
     if modality == "vision":
-        image_key = overrides.get("image-key") or overrides.get("dataset-image-key") or first_existing(
+        image_key = overrides.get("image-key") or first_existing(
             ["img", "image"]
         )
         if not image_key:
@@ -3960,7 +4420,7 @@ def _infer_from_hf(
         )
 
     if modality == "text":
-        text_key = overrides.get("text-key") or overrides.get("dataset-text-key") or first_existing(
+        text_key = overrides.get("text-key") or first_existing(
             ["text", "sentence", "review", "content", "question", "prompt"]
         )
         if not text_key:
@@ -3980,7 +4440,7 @@ def _infer_from_hf(
         )
 
     if modality == "audio":
-        audio_key = overrides.get("audio-key") or overrides.get("dataset-audio-key") or (
+        audio_key = overrides.get("audio-key") or (
             "audio" if "audio" in columns else None
         )
         if not audio_key:
@@ -4030,6 +4490,10 @@ def _resolve_spec(
 
     resolved_eval_split = str(eval_split or base.central_eval_split)
     if base.dataset == "flwrlabs/femnist" and resolved_eval_split in {"test", "validation"}:
+        # FEMNIST has no such split on the Hub. This used to be rewritten silently (audit H11).
+        print(f"[Eval] WARNING: flwrlabs/femnist has only a 'train' split, so eval split {resolved_eval_split!r} "
+              f"is replaced by 'train' (the server evaluates on data the clients train on unless "
+              f"{FEMNIST_HELDOUT_KEY} is set).")
         resolved_eval_split = str(base.central_eval_split)
 
     # Start with base and apply splits/modality/overrides.
@@ -4213,6 +4677,61 @@ def _apply_transforms_factory(spec: DatasetSpec) -> Callable:
     return apply_transforms
 
 
+# --- FEMNIST evaluation protocol (audit H11) -------------------------------------------------------------
+# The Hugging Face FEMNIST dataset has ONLY a "train" split. Until protocol v2 the server evaluated on that same
+# split, so with max-central-eval-examples = 0 the "test accuracy" was measured on the union of every client's
+# training data (100% overlap). Protocol "heldout-writers-v1" removes a deterministic set of WRITERS (hash of
+# writer_id) from the client pool and evaluates the server model only on those writers.
+FEMNIST_HELDOUT_KEY = "femnist-heldout-writer-fraction"
+
+
+def _writer_is_heldout(writer_id: Any, fraction: float) -> bool:
+    return (_stable_hash_32(f"femnist-writer:{writer_id}") % 10000) < int(round(float(fraction) * 10000))
+
+
+FEMNIST_DEFAULT_HELDOUT = 0.1
+
+
+def femnist_heldout_fraction(run_config: Dict[str, Any]) -> float:
+    """Share of FEMNIST writers held out of training and used only for central evaluation.
+
+    -1 (default, "not set") -> FEMNIST_DEFAULT_HELDOUT (0.1): new FEMNIST experiments evaluate on writers no client trains on.
+    0                      -> explicit legacy protocol (evaluate on the training split; accuracy is NOT held-out accuracy).
+    0 < f < 1              -> hold out that fraction of writers.
+    Only FEMNIST reads this; other datasets ignore it.
+    """
+    raw = float(run_config.get(FEMNIST_HELDOUT_KEY, -1.0))
+    if raw < 0:
+        return FEMNIST_DEFAULT_HELDOUT
+    if raw == 0:
+        return 0.0
+    if not raw < 1.0:
+        raise ValueError(f"{FEMNIST_HELDOUT_KEY} must be -1 (default {FEMNIST_DEFAULT_HELDOUT}), 0 (legacy: evaluate on training writers) "
+                         f"or a fraction strictly between 0 and 1, got {raw}")
+    return raw
+
+
+def femnist_heldout_source(run_config: Dict[str, Any]) -> str:
+    """Where the held-out fraction came from: 'default', 'explicit' or 'explicit-legacy'."""
+    raw = float(run_config.get(FEMNIST_HELDOUT_KEY, -1.0))
+    return "default" if raw < 0 else ("explicit-legacy" if raw == 0 else "explicit")
+
+
+def eval_protocol_info(dataset: str, requested_eval_split: str, used_eval_split: str, heldout_fraction: float,
+                       heldout_source: str = "") -> Dict[str, Any]:
+    """Record what the central evaluation really measures. Pure, used by the effective config and the warning."""
+    is_femnist = str(dataset) == "flwrlabs/femnist"
+    heldout = is_femnist and heldout_fraction > 0
+    overlaps = bool(is_femnist and not heldout and used_eval_split == "train")
+    return {
+        "eval_protocol": ("heldout-writers-v1" if heldout else ("legacy-train-split" if overlaps else "dataset-eval-split")),
+        "requested_eval_split": requested_eval_split, "used_eval_split": used_eval_split,
+        "heldout_writer_fraction": heldout_fraction if heldout else None,
+        "heldout_writer_fraction_source": heldout_source if is_femnist else None,
+        "eval_overlaps_client_training_data": overlaps,
+    }
+
+
 def _validate_natural_partition_count(
     requested_num_partitions: int,
     available_natural: int,
@@ -4258,6 +4777,7 @@ def load_data(
     data_seed: int = 42,
     max_train_examples: int = 0,
     max_val_examples: int = 0,
+    heldout_writer_fraction: float = -1.0,
 ) -> Tuple[DataLoader, DataLoader]:
     """Load a client partition.
 
@@ -4291,6 +4811,7 @@ def load_data(
         str(partitioner).strip().lower(),
         float(dirichlet_alpha),
         int(num_partitions),
+        float(heldout_writer_fraction),
     )
     if fds is None or _fds_key != key:
         part_name = str(partitioner).strip().lower()
@@ -4321,9 +4842,18 @@ def load_data(
                 f"Unknown partitioner {part_name!r}. Supported: iid, dirichlet, natural."
             )
 
+        _pre = None
+        if spec.dataset == "flwrlabs/femnist" and heldout_writer_fraction > 0:
+            _frac = float(heldout_writer_fraction)
+
+            def _pre(dd, _frac=_frac, _split=spec.train_split):      # drop held-out writers from the client pool
+                dd[_split] = dd[_split].filter(lambda w: not _writer_is_heldout(w, _frac), input_columns="writer_id")
+                return dd
+
         fds = FederatedDataset(
             dataset=spec.dataset,
             subset=(dataset_subset or None),
+            preprocessor=_pre,
             partitioners={spec.train_split: part},
             trust_remote_code=bool(hf_trust_remote_code),
         )
@@ -4421,8 +4951,14 @@ def load_centralized_dataset(
     hf_trust_remote_code: bool = False,
     batch_size: int = 128,
     max_eval_examples: int = 0,
+    heldout_writer_fraction: float = -1.0,
+    heldout_side: str = "heldout",
 ) -> DataLoader:
-    """Load the centralized eval split (defaults to CIFAR-10 test)."""
+    """Load the centralized eval split (defaults to CIFAR-10 test).
+
+    FEMNIST with heldout_writer_fraction > 0: heldout_side="heldout" returns only the held-out writers (evaluation),
+    "pool" returns only the writers clients train on (used for the FLTrust root set).
+    """
 
     overrides: Dict[str, Any] = {
         "image-key": image_key or None,
@@ -4456,6 +4992,14 @@ def load_centralized_dataset(
         if split != "test":
             raise
         eval_dataset = load_dataset(spec.dataset, split="validation", **ds_kwargs)
+
+    if spec.dataset == "flwrlabs/femnist" and heldout_writer_fraction > 0:
+        _want_heldout = str(heldout_side) == "heldout"
+        _frac = float(heldout_writer_fraction)
+        eval_dataset = eval_dataset.filter(
+            lambda w: _writer_is_heldout(w, _frac) == _want_heldout, input_columns="writer_id")
+        if len(eval_dataset) == 0:
+            raise ValueError(f"{FEMNIST_HELDOUT_KEY}={_frac} leaves no {heldout_side} examples")
 
     # Stratified subsampling BEFORE transforms (needs raw label column).
     cap = int(max_eval_examples or 0)
@@ -4863,6 +5407,7 @@ def _maybe_poison_batch(
     client_id = int(attack.get("client_id", 0) or 0)
     gen = torch.Generator(device="cpu")
 
+    orig_label_device = labels.device
     poisoned_any = torch.zeros((labels.shape[0],), dtype=torch.bool, device="cpu")
     poisoned_lf = 0
     poisoned_bd = 0
@@ -4927,7 +5472,7 @@ def _maybe_poison_batch(
             if poison_rate <= 0.0:
                 continue
             target_label = int(attack.get("backdoor_target_label", 0) or 0)
-            patch_size = int(attack.get("backdoor_patch_size", 4) or 4)
+            patch_size = int(_opt(attack, "backdoor_patch_size", 4))
             blend_alpha = float(attack.get("backdoor_blend_alpha", 0.0) or 0.0)
             alpha = max(0.0, min(1.0, blend_alpha * layer_intensity))
             if alpha <= 0.0:
@@ -4952,11 +5497,14 @@ def _maybe_poison_batch(
             poisoned_bd += int(mask.sum().item())
             continue
 
+    # Label flipping is computed on CPU (seeded CPU generator). Return labels on the device they came
+    # from, otherwise the loss on CUDA raises a device mismatch (audit H5).
+    labels = labels.to(orig_label_device)
     poisoned_total = int(poisoned_any.sum().item()) if poisoned_any.numel() else 0
     return inputs, labels, {"poisoned": int(poisoned_total), "label_flip": int(poisoned_lf), "backdoor": int(poisoned_bd)}
 
 
-def train(net, trainloader, epochs, lr, device, *, attack: Optional[Dict[str, Any]] = None):
+def train(net, trainloader, epochs, lr, device, *, attack: Optional[Dict[str, Any]] = None, proximal_mu: float = 0.0):
     """Train the model on the training set.
 
     Returns:
@@ -4966,6 +5514,8 @@ def train(net, trainloader, epochs, lr, device, *, attack: Optional[Dict[str, An
     criterion = torch.nn.CrossEntropyLoss().to(device)
     optimizer = torch.optim.SGD(net.parameters(), lr=lr, momentum=0.9)
     net.train()
+    # FedProx: keep a copy of the weights received from the server and penalise drift from them (mu/2 * ||w - w_global||^2).
+    prox_ref = [p.detach().clone() for p in net.parameters()] if float(proximal_mu) > 0.0 else None
     running_loss = 0.0
 
     poison_examples_seen = 0
@@ -5001,6 +5551,8 @@ def train(net, trainloader, epochs, lr, device, *, attack: Optional[Dict[str, An
 
             optimizer.zero_grad()
             loss = criterion(net(inputs), labels)
+            if prox_ref is not None:
+                loss = loss + 0.5 * float(proximal_mu) * sum(((w - r) ** 2).sum() for w, r in zip(net.parameters(), prox_ref))
             loss.backward()
             optimizer.step()
             running_loss += loss.item()
@@ -5014,8 +5566,11 @@ def train(net, trainloader, epochs, lr, device, *, attack: Optional[Dict[str, An
     return avg_trainloss, poison_stats
 
 
-def test(net, testloader, device):
-    """Validate the model on the test set."""
+def test(net, testloader, device, confusion_out: Optional[Dict[Tuple[int, int], int]] = None):
+    """Validate the model on the test set.
+
+    If `confusion_out` is a dict it is filled with {(true_class, predicted_class): count} (non-zero cells only).
+    """
     from sklearn.metrics import precision_recall_fscore_support
 
     net.to(device)
@@ -5044,6 +5599,9 @@ def test(net, testloader, device):
                 class_total[lbl] = class_total.get(lbl, 0) + 1
                 if lbl == pred:
                     class_correct[lbl] = class_correct.get(lbl, 0) + 1
+    if confusion_out is not None:
+        for t, p in zip(all_labels, all_preds):
+            confusion_out[(int(t), int(p))] = confusion_out.get((int(t), int(p)), 0) + 1
     accuracy = correct / len(testloader.dataset)
     loss = loss / len(testloader)
     per_class_acc = {
@@ -5067,7 +5625,7 @@ def test(net, testloader, device):
     return loss, accuracy, per_class_acc, clf_metrics
 
 
-def test_backdoor(
+def evaluate_backdoor(
     net,
     testloader,
     device,
@@ -5077,34 +5635,34 @@ def test_backdoor(
     patch_size: int = 4,
     blend_alpha: float = 0.2,
 ):
-    """Evaluate *backdoor attack success rate* (ASR) on a central test set.
+    """Backdoor evaluation, protocol v2 (see docs/remediation/REMEDIATION.md, H1).
 
-    Definition used here (standard in backdoor literature):
-    - Apply a trigger to every input.
-    - Set the label to `target_label` for evaluation purposes.
-    - ASR is the fraction of triggered inputs classified as `target_label`.
+    Only test examples whose TRUE label is not `target_label` are used. For
+    those examples we measure:
+    - asr: fraction of TRIGGERED inputs classified as `target_label`.
+    - clean_target_rate: fraction of the same inputs, WITHOUT the trigger,
+      classified as `target_label`. This is the model's natural rate and is the
+      reference an ASR must be compared with.
+    - loss: mean cross-entropy of the triggered inputs against `target_label`
+      (weighted by example count, not by batch).
+    - eligible: number of examples used.
 
-    Returns (triggered_loss, backdoor_asr). If the dataloader does not provide
-    image tensors (no `batch["img"]`), returns (nan, nan).
+    ASR and clean_target_rate are None (unavailable, not 0) when there is no
+    eligible example or the loader carries no image tensors.
+    The evaluation trigger is always the configured full-strength trigger
+    (`blend_alpha` is not scaled by attack intensity).
     """
 
     net.to(device)
-    criterion = torch.nn.CrossEntropyLoss()
+    net.eval()
+    criterion = torch.nn.CrossEntropyLoss(reduction="sum")
 
     trigger_type = str(trigger_type or "patch").strip().lower()
-    patch_size = int(patch_size)
-    patch_size = max(1, patch_size)
-    blend_alpha = float(blend_alpha)
-    blend_alpha = max(0.0, min(1.0, blend_alpha))
+    patch_size = max(1, int(patch_size))
+    blend_alpha = max(0.0, min(1.0, float(blend_alpha)))
     target_label = int(target_label)
 
-    total = 0
-    correct = 0
-    loss = 0.0
-    batches = 0
-
     def _apply_patch_trigger(x: torch.Tensor) -> torch.Tensor:
-        # x: [B, C, H, W]
         if x.dim() != 4:
             return x
         b, c, h, w = x.shape
@@ -5116,27 +5674,57 @@ def test_backdoor(
         x2[:, :, h - ps : h, w - ps : w] = (1.0 - blend_alpha) * x2[:, :, h - ps : h, w - ps : w] + blend_alpha * patch
         return x2
 
+    eligible = 0
+    hit_triggered = 0
+    hit_clean = 0
+    loss_sum = 0.0
     with torch.no_grad():
         for batch in testloader:
             if "img" not in batch:
                 continue
             inputs = batch["img"].to(device)
             labels = batch["label"].to(device)
+            keep = labels != target_label
+            if not bool(keep.any().item()):
+                continue
+            inputs = inputs[keep]
+            # Unknown trigger types are not silently replaced: the only
+            # implemented trigger is the patch.
+            if trigger_type != "patch":
+                raise ValueError(f"Unsupported backdoor trigger_type '{trigger_type}' (supported: patch)")
+            out_trig = net(_apply_patch_trigger(inputs))
+            out_clean = net(inputs)
+            forced = torch.full((inputs.shape[0],), target_label, device=device, dtype=torch.long)
+            loss_sum += float(criterion(out_trig, forced).item())
+            hit_triggered += int((out_trig.argmax(dim=1) == target_label).sum().item())
+            hit_clean += int((out_clean.argmax(dim=1) == target_label).sum().item())
+            eligible += int(inputs.shape[0])
 
-            if trigger_type == "patch":
-                poisoned = _apply_patch_trigger(inputs)
-            else:
-                # Unknown trigger type; fall back to patch.
-                poisoned = _apply_patch_trigger(inputs)
+    if eligible <= 0:
+        return {"asr": None, "clean_target_rate": None, "loss": None, "eligible": 0}
+    return {
+        "asr": hit_triggered / eligible,
+        "clean_target_rate": hit_clean / eligible,
+        "loss": loss_sum / eligible,
+        "eligible": eligible,
+    }
 
-            labels2 = torch.full_like(labels, target_label)
-            outputs = net(poisoned)
-            loss += criterion(outputs, labels2).item()
-            preds = torch.max(outputs.data, 1)[1]
-            correct += (preds == labels2).sum().item()
-            total += int(labels2.shape[0])
-            batches += 1
 
-    if total <= 0 or batches <= 0:
-        return float("nan"), float("nan")
-    return loss / float(batches), float(correct) / float(total)
+def test_backdoor(net, testloader, device, **kwargs):
+    """Backward-compatible wrapper: returns (triggered_loss, asr), NaN when undefined."""
+    r = evaluate_backdoor(net, testloader, device, **kwargs)
+    nan = float("nan")
+    return (nan if r["loss"] is None else r["loss"]), (nan if r["asr"] is None else r["asr"])
+
+
+def backdoor_attack_possible(attack_cfg) -> bool:
+    """True if this run's attack config could actually execute a backdoor attack."""
+    if not bool(getattr(attack_cfg, "enabled", False)) or not bool(attack_cfg.backdoor.enabled):
+        return False
+    mode = str(getattr(attack_cfg, "mode", "") or "").strip().lower()
+    if mode == "phase":
+        return any("backdoor" in str(p.attack_name).lower().split("+") for p in (attack_cfg.phases or []))
+    w = (attack_cfg.weights or {}).get("backdoor", 1.0)
+    return float(w) > 0.0
+
+

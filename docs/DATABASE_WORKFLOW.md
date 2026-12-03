@@ -80,7 +80,7 @@ The mapping from CSV files to database tables is documented in `db/schema.sql` (
 
 ### Step 4: Parsed Results Go Into SQLite Tables
 
-The database has 13 tables:
+The database has 29 tables: 21 run-data tables (`db/schema.sql`, the last 8 in its idempotent ADDITIVE BLOCK) and 8 ATLAS / knowledge-base / findings tables (`db/schema_kb.sql`, listed after this table):
 
 | Table | Granularity | Source |
 |-------|-------------|--------|
@@ -88,7 +88,7 @@ The database has 13 tables:
 | `runs` | One row per run | `meta.json` + `sweep_settings.csv` |
 | `run_config` | Key-value pairs per run | `meta.json` overflow config |
 | `round_metrics` | One row per (run, round, metric) | `metrics/evaluate_server__*.csv` |
-| `client_metrics` | One row per (run, round, client, metric) | `metrics/evaluate_client__*.csv`, `train_client__*.csv` |
+| `client_metrics` | One row per (run, round, client, metric); `metric_name` is `evaluate_client.<m>` or `train_client.<m>`; `client_id` = client number (partition + 1) | `metrics/per_client_metrics.json` mapped through `summaries/client_identity_map.csv`. The aggregated `evaluate_client__*.csv` files have no per-client columns and are not used. Older runs without an identity map: node-id series mapped via `client_number_map.csv`, train series skipped (counted, never guessed) |
 | `attack_events` | One row per (run, round) | `attack_timeline.csv` + `round_attack_stats.csv` |
 | `attack_event_layers` | One row per (run, round, layer) | `attack_log.jsonl` layer_details |
 | `adaptive_attack_scores` | One row per (run, round, attack) | `summaries/adaptive_bandit_state.csv` |
@@ -97,8 +97,43 @@ The database has 13 tables:
 | `defense_selection` | One row per (run, round, client) | `defense_selection_by_round.csv` + trust CSV |
 | `baseline_comparisons` | One row per (attacked_run, baseline_run) pair | Computed from `round_metrics` |
 | `agent_recommendations` | One row per recommendation | Agent output |
+| `run_provenance` | One row per run | `summaries/effective_config.json`: evaluation protocol, ASR protocol, assumed vs actual malicious count, trust settings, git commit and dirty flag, full JSON. Absent for runs before 2026-12-03 (columns NULL) |
+| `client_identity` | One row per (run, node) | `summaries/client_identity_map.csv`; `node_id` is TEXT because it is a 64-bit value |
+| `round_execution` | One row per (run, round) | `summaries/round_execution.csv`: designated vs executed vs failed attack accounting; per-component columns `layers_scheduled`, `update_layers_applied`, `update_layers_overwritten`, `executed_label_flip`, `executed_backdoor` (older CSVs without them ingest as NULL) and `round_status` (ok / partial / no_replies) |
+| `round0_evaluation` | One row per (run, metric) | `metrics/evaluate_server_round0.csv`: server evaluation of the untrained model (never mixed into the per-round metrics, which start at round 1) |
+| `runtime_warnings` | One row per warning | `summaries/runtime_warnings.csv`, plus rows of kind `ingest_corrupt_row` for CSV rows that were skipped because they were structurally broken (wrong field count or unreadable round), and `metric_lines_unparsed` written by the runner |
+| `adaptive_reward_observations` | One row per (run, round) | `summaries/adaptive_reward_observations.csv`; `reward` is NULL when not observed |
+| `defense_detection` | One row per (run, round, stage) | `summaries/defense_detection_by_round.csv`; only Krum/MultiKrum/Bulyan stage 1 (real accept/reject). Ratios NULL when undefined |
+| `defense_weight_share` | One row per (run, round) | `summaries/defense_weight_share_by_round.csv`; re-weighting defenses; `derived_*` is NOT the defense's own decision |
+| `confusion_matrix` | One row per non-zero cell (run, round, true, pred) | `summaries/confusion_matrix.csv` |
 
-Schema DDL: `db/schema.sql`
+**ATLAS, knowledge base and findings tables (`db/schema_kb.sql`):**
+
+| Table | Granularity | Source |
+|-------|-------------|--------|
+| `kb_meta` | key-value | KB version, date, source count, load time, ATLAS-name caveat |
+| `atlas_techniques` | one per ATLAS technique (11) | `db/atlas_mapping.py` |
+| `attack_atlas_map` | one per (attack or mechanism, technique) | `db/atlas_mapping.py`; every link stored as `tentative` |
+| `kb_terms` | one per attack/defense alias | `db/known_vulnerabilities.json` (so `multikrum` finds `krum`) |
+| `kb_papers` | one per paper (205) | `db/known_vulnerabilities.json` |
+| `kb_known_vulnerabilities` | one per attack-vs-defense result (99) | `db/known_vulnerabilities.json`; `effective` 1 = reported to beat the defense, 0 = reported robust |
+| `kb_novel_dimensions` | one per attack-design dimension (6) | `db/known_vulnerabilities.json` |
+| `findings` | one per defense x scenario x settings group of an experiment | written by `db/compare.py`, never overwritten by the loader |
+
+The `kb_*` and `atlas_*` tables are rebuilt from the two source files by `db/kb_loader.py` on every ingest (repeating it is safe). Edit the JSON or `atlas_mapping.py`, not the tables. `db/compare.py` reads the runs plus these tables and writes `findings`. Statuses (never "confirmed novel"): `known_weakness_reproduced`, `unexpected_robust`, `known_robust_confirmed`, `unexpected_weakness` (candidate), `untested_pair_damaging` (candidate), `no_effect_observed`, `no_kb_coverage`, `no_baseline`. Damage threshold is 5 percentage points. Caveats are stored with each finding (under 3 seeds, high variance, short run, small federation, no IID control, custom MAB-RFL, bandit arm tried under 3 times). ATLAS technique IDs, names and tactics were verified against the official ATLAS v2026.11 data on 2026-12-02 (`db/atlas_verified.json`). Which attack maps to which technique stays a tentative judgement. Note that older ATLAS versions numbered "Poison AI Model" as `AML.T0018.000`; it is now `AML.T0147` (with `AML.T0147.002` Model Update Poisoning), and old rows in `agent_recommendations` may still carry the retired ID.
+
+Honesty rules of ingestion (2026-12-03):
+- `runs.status` is derived from the artifacts: `completed` (server accuracy for every configured round), `partial`, or `empty` (no server metrics). `status_reason` says why. Only `completed` runs are paired with baselines.
+- `-1` sentinels in run configs are stored as NULL. Missing client count or model is NULL, not 100 or `simple-cnn`.
+- `baseline_comparisons`: `num_seeds` = distinct seeds among matched pairs with identical settings, `is_replicated` = `num_seeds >= 3`, `is_preliminary` = the opposite, `recovery_detected` is derived from the accuracy series (NULL under 4 rounds). Pairs also need equal evaluation protocol, ASR protocol, trust settings and defense-assumed malicious count when recorded; a baseline that differs only in the defense assumption is NOT paired and ingestion prints why.
+- Rows with `run_provenance.backdoor_asr_protocol` NULL are legacy ASR protocol v1 (counted target-class samples); never pool them with v2 values.
+- Ingesting a folder twice does not duplicate rows (checked by `run_folder`). Existing databases are upgraded additively on the next ingest (`runs.status_reason`, the additive block).
+
+Per-client accuracy is read from `client_metrics` (or, for the report, `metrics/per_client_metrics.json`).
+
+Validation status: `db/validate.py` (dummy data, now also checks the 8 new tables) passed on a temp copy on 2026-12-02. `db/kb_loader.py`, `db/compare.py` and experiment ingestion are covered by unit tests on temporary databases and a real 6-run quick-test folder. This is not a real sweep validation of the new tables against the live database.
+
+Schema DDL: `db/schema.sql`, `db/schema_kb.sql`
 Creation script: `db/create_db.py`
 Query examples: `db/queries.py`
 

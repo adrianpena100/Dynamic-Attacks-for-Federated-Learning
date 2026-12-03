@@ -16,6 +16,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+try:
+    from pytorchexample.trust_config import resolve_trust_settings
+except ImportError:  # run as a script from another directory
+    import sys as _sys
+    from pathlib import Path as _P
+    _sys.path.insert(0, str(_P(__file__).resolve().parents[1]))
+    from pytorchexample.trust_config import resolve_trust_settings
+
 # Allow importing from project root (db/ and scripts/ are siblings)
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(_PROJECT_ROOT) not in sys.path:
@@ -97,6 +105,8 @@ def load_run_data(run_dir: Path) -> Dict[str, Any]:
         "accuracy": _read_csv_series(metrics_dir / "evaluate_server__accuracy.csv"),
         "f1_macro": _read_csv_series(metrics_dir / "evaluate_server__f1_macro.csv"),
         "backdoor_asr": _read_csv_series(metrics_dir / "evaluate_server__backdoor_asr.csv"),
+        # present only for ASR protocol v2 (non-target samples); absent = legacy protocol v1, not comparable
+        "backdoor_clean_target_rate": _read_csv_series(metrics_dir / "evaluate_server__backdoor_clean_target_rate.csv"),
         "loss": _read_csv_series(metrics_dir / "evaluate_server__loss.csv"),
         "attack_timeline": _read_csv_dicts(summaries_dir / "attack_timeline.csv"),
         "round_attack_stats": _read_csv_dicts(summaries_dir / "round_attack_stats.csv"),
@@ -355,6 +365,7 @@ def assess_research_validity(data: Dict, attack: Dict) -> Dict[str, Any]:
 def detect_findings(
     acc: Dict, attack: Dict, defense: Dict, asr_series: List[Tuple[int, float]],
     run_config: Optional[Dict] = None,
+    clean_target_series: Optional[List[Tuple[int, float]]] = None,
 ) -> List[Dict]:
     findings = []
     strategy = defense.get("strategy", "unknown")
@@ -449,13 +460,28 @@ def detect_findings(
 
     if asr_series:
         final_asr = asr_series[-1][1]
-        if final_asr > 0.1:
+        if not clean_target_series:
+            # Legacy ASR (protocol v1) counted samples that were already the target class, so a high value is not
+            # evidence of poisoning. Report it as unverifiable instead of raising the old ">0.1" flag.
             findings.append({
-                "pattern": "backdoor_success",
-                "severity": "high",
-                "description": f"Backdoor ASR: {final_asr:.3f} (> 0.1)",
-                "evidence": {"final_asr": final_asr, "peak_asr": max(v for _, v in asr_series)},
+                "pattern": "backdoor_asr_legacy_protocol",
+                "severity": "low",
+                "description": (f"Backdoor ASR {final_asr:.3f} comes from the legacy protocol (no clean-target-rate series), "
+                                "so it cannot be read as backdoor success"),
+                "evidence": {"final_asr": final_asr},
             })
+        else:
+            natural = clean_target_series[-1][1]
+            lift = final_asr - natural
+            if lift > 0.1:
+                findings.append({
+                    "pattern": "backdoor_success",
+                    "severity": "high",
+                    "description": (f"Backdoor ASR {final_asr:.3f} vs {natural:.3f} for the same inputs without the trigger "
+                                    f"(+{lift:.3f}, threshold 0.1)"),
+                    "evidence": {"final_asr": final_asr, "clean_target_rate": natural, "lift": lift,
+                                 "peak_asr": max(v for _, v in asr_series)},
+                })
 
     if (attack.get("mode") == "adaptive"
             and attack.get("dominant_fraction", 0) > 0.3):
@@ -756,7 +782,7 @@ def generate_suggestions(
     elif strategy == "mab-rfl":
         if "defense_collapse" in patterns or "accuracy_degradation" in patterns:
             decay = float(rc.get("mab-rfl-reputation-decay", 0.9))
-            warmup = int(rc.get("trust-warmup-rounds", 3))
+            warmup = resolve_trust_settings(rc, "mab-rfl").warmup_rounds
             suggestions.append({
                 "finding_pattern": "defense_collapse",
                 "text": (
@@ -890,7 +916,11 @@ def format_terminal_output(
         final_asr = asr_series[-1][1]
         asr_label = _label(final_asr, [
             (0.5, "HIGH"), (0.1, "MODERATE"), (0.0, "LOW")])
-        lines.append(f"  Backdoor ASR   : {final_asr:.3f}  [{asr_label}]")
+        natural = data.get("backdoor_clean_target_rate") or []
+        if natural:
+            lines.append(f"  Backdoor ASR   : {final_asr:.3f}  [{asr_label}]  (without trigger: {natural[-1][1]:.3f}, protocol v2)")
+        else:
+            lines.append(f"  Backdoor ASR   : {final_asr:.3f}  (legacy protocol v1: includes samples already of the target class)")
 
     lines.append("")
 
@@ -1193,6 +1223,7 @@ def analyze_run(run_dir: Path, json_only: bool = False) -> Dict:
     attack = analyze_attack_behavior(data)
     defense = analyze_defense_behavior(data)
     findings = detect_findings(acc, attack, defense, data["backdoor_asr"],
+                               clean_target_series=data.get("backdoor_clean_target_rate"),
                                run_config=data.get("run_config"))
     research_validity = assess_research_validity(data, attack)
     for finding in findings:

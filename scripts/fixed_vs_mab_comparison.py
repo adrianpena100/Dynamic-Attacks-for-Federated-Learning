@@ -14,6 +14,10 @@ Example:
         --out docs/reports/fixed_vs_mab_full.html
 """
 
+import sys
+from pathlib import Path as _P
+sys.path.insert(0, str(_P(__file__).resolve().parent))
+import asr_common  # noqa: E402
 import argparse
 import csv
 import glob
@@ -88,13 +92,11 @@ def _accuracy_curve(run_dir: Path) -> list[tuple[int, float]]:
 
 
 def _final_backdoor_asr(run_dir: Path) -> float | None:
-    p = run_dir / "metrics" / "evaluate_server__backdoor_asr.csv"
-    vals = _read_csv_col(p, "value")
-    # return None if all zeros (attack type doesn't inject a backdoor trigger)
-    floats = [float(v) for v in vals]
-    if not floats or max(floats) == 0.0:
+    """Final triggered target rate (see asr_common). None when no backdoor metric exists or no backdoor poisoning ran."""
+    s = asr_common.asr_summary(run_dir)
+    if s["status"] != "ok" or s.get("poisoning_occurred") is False:
         return None
-    return floats[-1]
+    return s["triggered_final"] if s["triggered_peak"] > 0 else None
 
 
 def _attack_timeline_stats(run_dir: Path) -> dict:
@@ -404,7 +406,7 @@ def build_strategy_table(strategy: str, scenario_data: dict, baseline_acc: float
         "<th>Final Acc</th>"
         "<th>Drop vs Baseline</th>"
         "<th>Poisoned / Total clients</th>"
-        "<th>Backdoor ASR</th>"
+        "<th title='Share of non-target test inputs predicted as the target once the trigger is added. Legacy-protocol sweeps also count inputs already of the target class.'>Triggered target rate (ASR)</th>"
         "<th>Attack(s) Used</th>"
         "<th>Seeds</th>"
         "</tr></thead><tbody>" + "".join(rows) + "</tbody></table>"
@@ -568,7 +570,7 @@ def generate_html(data: dict, title: str = "Fixed-Attack vs MAB Comparison") -> 
   from <code>docs/fixed_vs_mab_sweep.conf</code>.<br>
   Accuracy = final-round centralized evaluation (<code>evaluate_server__accuracy.csv</code>).
   Drop = percentage-point difference vs clean baseline (red = larger drop).
-  Backdoor ASR shown only when non-zero.
+  Triggered target rate (ASR) shown only when backdoor poisoning ran and the rate is non-zero; legacy-protocol sweeps are not comparable with newer ones.
   Poisoned count from <code>summaries/attack_timeline.csv</code> → <code>num_malicious</code> column.
   Attack breakdown (rounds) averaged across seeds.
   Conservative framing: observed candidate weaknesses, not confirmed novel vulnerabilities.

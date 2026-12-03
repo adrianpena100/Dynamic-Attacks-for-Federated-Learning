@@ -166,8 +166,51 @@ def test_default_seed_is_reproducible_and_shared():
     assert app_seed == attack_seed == 1337
 
 
-def test_run_script_honors_llm_opt_out_and_server_uses_run_checkpoint():
+def test_run_script_llm_is_opt_in_and_server_uses_run_checkpoint():
     run_script = (ROOT / "run.sh").read_text(encoding="utf-8")
     server_source = (ROOT / "pytorchexample" / "server_app.py").read_text(encoding="utf-8")
-    assert 'CALL_LLM_ANALYSIS:-1' in run_script
+    assert 'CALL_LLM_ANALYSIS:-0' in run_script  # the LLM step is opt-in (CALL_LLM_ANALYSIS=1)
     assert 'checkpoint_dir = Path(str(artifact_dir_raw)).resolve() / "checkpoints"' in server_source
+
+
+def test_backdoor_finding_uses_lift_over_clean_target_rate_and_flags_legacy():
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+    import post_run_analysis as pra
+    atk = {"mode": "weighted_random", "active": True}
+    base_args = ({"available": False}, atk, {"strategy": "fedavg"})
+    # v2: ASR 0.30 but the same inputs without the trigger already reach 0.28 -> lift 0.02, no success finding
+    f = pra.detect_findings(*base_args, [(1, 0.30)], clean_target_series=[(1, 0.28)])
+    assert not [x for x in f if x["pattern"] == "backdoor_success"]
+    f = pra.detect_findings(*base_args, [(1, 0.80)], clean_target_series=[(1, 0.02)])
+    assert [x for x in f if x["pattern"] == "backdoor_success"]
+    # legacy v1 (no clean series): never "success", reported as unverifiable
+    f = pra.detect_findings(*base_args, [(1, 0.90)])
+    assert not [x for x in f if x["pattern"] == "backdoor_success"]
+    assert [x for x in f if x["pattern"] == "backdoor_asr_legacy_protocol"]
+
+
+def test_asr_summary_separates_triggered_no_trigger_and_poisoning(tmp_path):
+    import json, sys
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+    import asr_common
+    run = tmp_path / "run"; (run / "metrics").mkdir(parents=True); (run / "summaries").mkdir()
+    (run / "metrics" / "evaluate_server__backdoor_asr.csv").write_text("round,value\n1,0.30\n2,0.50\n")
+    (run / "metrics" / "evaluate_server__backdoor_clean_target_rate.csv").write_text("round,value\n1,0.10\n2,0.20\n")
+    (run / "metrics" / "evaluate_server_round0.csv").write_text("metric,value\nbackdoor_asr,0.9\n")
+    (run / "summaries" / "effective_config.json").write_text(json.dumps({"protocols": {"backdoor_asr": 2}}))
+    (run / "summaries" / "round_execution.csv").write_text("round,executed_backdoor\n1,3;4\n2,3;4\n")
+    s = asr_common.asr_summary(run)
+    assert s["protocol"] == "v2" and s["triggered_final"] == 0.5 and s["no_trigger_final"] == 0.2
+    assert abs(s["adjusted_final"] - 0.3) < 1e-9 and s["poisoning_occurred"] is True
+    assert s["untrained_model_triggered"] == 0.9            # round 0 is reported, never part of the peak
+    assert s["triggered_peak"] == 0.5
+    assert "adjusted +30.0 pp" in asr_common.asr_label(s)
+    # no poisoning executed -> flagged, legacy run -> labelled and no adjusted value, no file -> unavailable
+    (run / "summaries" / "round_execution.csv").write_text("round,executed_backdoor\n1,\n2,\n")
+    assert asr_common.asr_summary(run)["poisoning_occurred"] is False
+    (run / "summaries" / "effective_config.json").unlink()
+    legacy = asr_common.asr_summary(run)
+    assert legacy["protocol"] == "legacy-v1" and legacy["adjusted_final"] is None
+    assert asr_common.asr_summary(tmp_path / "nothing")["status"] == "unavailable"

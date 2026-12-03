@@ -18,6 +18,10 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
 
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import asr_common  # noqa: E402
+
 
 try:
     from anthropic import Anthropic, AnthropicFoundry
@@ -435,6 +439,7 @@ def _build_run_record(run_dir: Path) -> Dict[str, Any]:
     loss_vals = _read_metric_series(run_dir / "metrics" / "evaluate_server__loss.csv")
     rec["metrics_accuracy"] = _series_stats(acc_vals)
     rec["metrics_backdoor_asr"] = _series_stats(asr_vals)
+    rec["backdoor"] = asr_common.asr_summary(run_dir)      # protocol, triggered / no-trigger / adjusted rates, poisoning flag
     rec["metrics_loss"] = _series_stats(loss_vals)
 
     bandit_csv = run_dir / "summaries" / "adaptive_bandit_state.csv"
@@ -662,7 +667,7 @@ def _build_strategy_prompt(payload_json: str) -> str:
         "IMPORTANT: The payload includes 'kb_findings' for each run — these are pre-computed findings\n"
         "from a knowledge base of 205 adversarial ML papers. Each finding has:\n"
         "- novelty_status: 'known_weakness', 'reproduced', 'candidate_new', or 'known_robust'\n"
-        "- atlas_techniques: MITRE ATLAS technique IDs (e.g. AML.T0018.000)\n"
+        "- atlas_techniques: MITRE ATLAS technique IDs (e.g. AML.T0147.002)\n"
         "- matching_paper_refs: papers that tested this exact attack+defense combo\n"
         "- assumptions_exploited: which defense assumptions the attack exploits\n"
         "- what_was_known: what prior literature already established\n"
@@ -680,6 +685,13 @@ def _build_strategy_prompt(payload_json: str) -> str:
         "- Which attack the MAB converged to and why that matters for this defense\n"
         "- Whether the convergence confirms a known weakness or reveals a new one\n"
         "- The reward source (server vs client) and its implications for threat model realism\n\n"
+        "BACKDOOR METRIC RULES (mandatory):\n"
+        "- 'final_asr' / metrics_backdoor_asr is the TRIGGERED target rate. Each run's 'backdoor' block gives its protocol,\n"
+        "  no_trigger_final (same inputs without the trigger), adjusted_final (triggered minus no-trigger) and poisoning_occurred.\n"
+        "- Describe backdoor success with adjusted_final, and quote the triggered and no-trigger rates next to it.\n"
+        "- Never pool or compare rates across different protocols (legacy-v1 vs v2). legacy-v1 has no no-trigger rate.\n"
+        "- If poisoning_occurred is false the run is not a backdoor result; if it is null it is unverifiable. Say so.\n"
+        "- A status of 'unavailable' means no backdoor metric was recorded; do not treat it as zero.\n\n"
         "TELEMETRY RULES (mandatory):\n"
         "- Check every *_telemetry.available flag before interpreting a metric.\n"
         "- Placeholder defense-selection rows (strategy '-', zero selected) mean NOT APPLICABLE, not rejection.\n"

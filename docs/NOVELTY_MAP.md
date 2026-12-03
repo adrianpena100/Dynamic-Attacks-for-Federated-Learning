@@ -455,20 +455,20 @@ The MAB is most likely to discover new vulnerabilities when:
 
 | ATLAS ID | Technique | Our instantiation |
 |----------|-----------|-------------------|
-| AML.T0020 | Poison Training Data | label_flip, backdoor, scheduling variants |
-| AML.T0018.000 | Poison ML Model | sign_flip, noise, ALIE, mean_shift, composites |
-| AML.T0031 | Erode ML Model Integrity | All untargeted attacks |
+| AML.T0020 | Training Data Poisoning | label_flip, backdoor, scheduling variants |
+| AML.T0147.002 | Model Update Poisoning | sign_flip, noise, ALIE, mean_shift, composites |
+| AML.T0031 | Erode AI Model Integrity | All untargeted attacks |
 | AML.T0042 | Verify Attack | MAB reward computation (attack-side) |
-| AML.T0015 | Evade ML Model | ALIE (distribution-aware), stealth norm-capping |
-| AML.T0007 | Discover ML Artifacts | Vulnerability profiling via convergence patterns |
+| AML.T0015 | Evade AI Model | ALIE (distribution-aware), stealth norm-capping |
+| AML.T0007 | Discover AI Artifacts | Vulnerability profiling via convergence patterns |
 
 ### Layer 2: Our sub-techniques (framework-specific)
 
 | Parent ATLAS | Sub-technique ID | Description | Novel? |
 |-------------|-----------------|-------------|--------|
-| AML.T0018.000 | DFL.T001 | Multi-layer model poisoning (stacking primitives) | YES — 0/60+ papers |
-| AML.T0018.000 | DFL.T002 | Intensity ramping with escalation on failure | YES — 0/60+ papers |
-| AML.T0018.000 | DFL.T003 | Delayed-onset model poisoning | YES — as parameterized sweep dimension |
+| AML.T0147.002 | DFL.T001 | Multi-layer model poisoning (stacking primitives) | YES — 0/60+ papers |
+| AML.T0147.002 | DFL.T002 | Intensity ramping with escalation on failure | YES — 0/60+ papers |
+| AML.T0147.002 | DFL.T003 | Delayed-onset model poisoning | YES — as parameterized sweep dimension |
 | AML.T0020 | DFL.T004 | Churn-based malicious client scheduling | YES — 0/60+ papers |
 | AML.T0020 | DFL.T005 | Sticky malicious client scheduling | YES — as explicit comparison axis |
 | AML.T0042 | DFL.T006 | Attacker-side MAB for attack selection | YES — 0/60+ papers |

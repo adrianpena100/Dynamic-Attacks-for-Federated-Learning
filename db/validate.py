@@ -11,6 +11,15 @@ from queries import run_all_queries
 
 
 def validate_database():
+    # build_dummy_database() deletes DB_PATH first, so refuse to run over real data.
+    if DB_PATH.exists() and "--force" not in sys.argv:
+        print(
+            f"Refusing to run: {DB_PATH} already exists and this script would delete it\n"
+            "and replace it with dummy data. If it holds real ingested results, stop here.\n"
+            "Re-run with --force only if you are sure you want to destroy it.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
     print("=" * 80)
     print("STEP 1: Create database with dummy data")
     print("=" * 80)
@@ -174,6 +183,29 @@ def validate_database():
     if distinct_novelty:
         print(f"  [INFO] Novelty statuses: {[n[0] for n in distinct_novelty]}")
 
+    # Knowledge base, ATLAS and findings tables (db/schema_kb.sql, loaded by db/kb_loader.py)
+    import kb_loader
+    counts = kb_loader.sync_kb(conn)
+    expected_kb = {"atlas_techniques": 11, "kb_papers": 205}
+    for table, n in expected_kb.items():
+        if counts[table] != n:
+            errors.append(f"{table}: expected {n} rows, got {counts[table]}")
+    if counts["kb_known_vulnerabilities"] == 0 or counts["attack_atlas_map"] == 0:
+        errors.append("knowledge base or ATLAS map is empty after sync")
+    if conn.execute("SELECT COUNT(*) FROM attack_atlas_map WHERE confidence != 'tentative'").fetchone()[0]:
+        errors.append("an attack-to-ATLAS link is not marked tentative")
+    if conn.execute("PRAGMA foreign_key_check").fetchall():
+        errors.append("foreign key violations after the knowledge-base sync")
+    conn.execute("SELECT COUNT(*) FROM findings").fetchone()  # table must exist
+    # Tables added in the 2026-12 remediation (additive block of schema.sql). Structure check only: this script
+    # inserts dummy data, so it says nothing about real artifacts (see tests/test_db_ingest_v2.py for those).
+    for table in ("run_provenance", "client_identity", "round_execution", "round0_evaluation", "runtime_warnings",
+                  "adaptive_reward_observations", "defense_detection", "defense_weight_share", "confusion_matrix"):
+        conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()
+    conn.execute("SELECT status_reason FROM runs LIMIT 0")
+    if not errors:
+        print(f"  [PASS] Knowledge base synced: {counts}")
+    conn.commit()
     conn.close()
 
     print()

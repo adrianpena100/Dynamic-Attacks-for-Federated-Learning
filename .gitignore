@@ -18,3 +18,8 @@ slurm
 dashboard/draft_original_backup.tex
 dashboard/draft_pre_reframe_2026-10-18.tex
 dashboard/draft.tex
+sep21sweeps/
+db/*.bak*
+.DS_Store
+sweep_run.log
+demo

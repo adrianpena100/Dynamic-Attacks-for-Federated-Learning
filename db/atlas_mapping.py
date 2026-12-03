@@ -2,7 +2,7 @@
 MITRE ATLAS technique registry and finding classifier for Dynamic FL.
 
 Maps federated learning attack types and vulnerability patterns to
-MITRE ATLAS technique IDs (v5.x). Cross-references findings with a
+MITRE ATLAS technique IDs (names and tactics verified against ATLAS v2026.11, see ATLAS_VERSION). Cross-references findings with a
 unified knowledge base of known vulnerabilities and 200+ papers.
 
 Usage:
@@ -90,7 +90,7 @@ def _search_papers(attack=None, defense=None, family=None, scope="in_scope"):
 
 ATLAS_SUB_CATEGORIES = {
     "AML.T0020": {
-        "name": "Poison Training Data",
+        "name": "Training Data Poisoning",
         "xlsx_families": ["Model/data poisoning"],
         "sub_techniques": [
             {"id": "label_poisoning", "name": "Label Corruption",
@@ -101,8 +101,8 @@ ATLAS_SUB_CATEGORIES = {
              "description": "Modifies training features or injects trigger patterns"},
         ],
     },
-    "AML.T0018": {
-        "name": "Backdoor ML Model",
+    "AML.T0147": {
+        "name": "Poison AI Model",
         "xlsx_families": ["Backdoor"],
         "sub_techniques": [
             {"id": "centralized_backdoor", "name": "Single-Client Backdoor",
@@ -119,8 +119,8 @@ ATLAS_SUB_CATEGORIES = {
              "description": "Backdoor that adapts its strategy to evade specific defenses"},
         ],
     },
-    "AML.T0018.000": {
-        "name": "Poison ML Model",
+    "AML.T0147.002": {
+        "name": "Model Update Poisoning",
         "xlsx_families": ["Model/data poisoning"],
         "sub_techniques": [
             {"id": "untargeted_poisoning", "name": "Untargeted Model Poisoning",
@@ -138,7 +138,7 @@ ATLAS_SUB_CATEGORIES = {
         ],
     },
     "AML.T0015": {
-        "name": "Evade ML Model",
+        "name": "Evade AI Model",
         "xlsx_families": ["Adversarial / evasion"],
         "sub_techniques": [
             {"id": "norm_evasion", "name": "Norm-Based Defense Evasion",
@@ -153,7 +153,7 @@ ATLAS_SUB_CATEGORIES = {
         ],
     },
     "AML.T0031": {
-        "name": "Erode ML Model Integrity",
+        "name": "Erode AI Model Integrity",
         "xlsx_families": ["Model/data poisoning"],
         "sub_techniques": [
             {"id": "accuracy_erosion", "name": "Accuracy Degradation",
@@ -168,7 +168,7 @@ ATLAS_SUB_CATEGORIES = {
         ],
     },
     "AML.T0007": {
-        "name": "Discover ML Artifacts",
+        "name": "Discover AI Artifacts",
         "xlsx_families": [],
         "sub_techniques": [
             {"id": "defense_fingerprinting", "name": "Defense Fingerprinting via MAB",
@@ -218,34 +218,40 @@ def is_novel_dimension(attack_mode=None, selection_mode=None,
 # ATLAS Technique Registry
 # ---------------------------------------------------------------------------
 
+# Names and tactics below were checked against the official ATLAS data (db/atlas_verified.json).
+# Which of OUR attacks map to which technique is still a tentative judgement.
+# Note: older ATLAS versions numbered 'Poison AI Model' as AML.T0018.000; since v2026.11 it is AML.T0147.
+ATLAS_VERSION = "2026.11"
+ATLAS_VERIFIED_ON = "2026-12-02"
+
 ATLAS_TECHNIQUES = {
     "AML.T0020": {
-        "name": "Poison Training Data",
-        "tactic": "ML Attack Staging",
+        "name": "Training Data Poisoning",
+        "tactic": "Persistence",
         "url": "https://atlas.mitre.org/techniques/AML.T0020",
         "description": "Adversary contaminates training data to alter ML model behavior.",
         "our_attacks": ["label_flip", "backdoor"],
         "category": "data_poisoning",
     },
-    "AML.T0018": {
-        "name": "Backdoor ML Model",
-        "tactic": "ML Attack Staging",
-        "url": "https://atlas.mitre.org/techniques/AML.T0018",
-        "description": "Adversary embeds hidden behavior triggered by specific inputs.",
+    "AML.T0147": {
+        "name": "Poison AI Model",
+        "tactic": "AI Attack Adaptation; Persistence",
+        "url": "https://atlas.mitre.org/techniques/AML.T0147",
+        "description": "Adversary deliberately trains or interferes with the model to introduce malicious behavior, e.g. a backdoor triggered by specific inputs.",
         "our_attacks": ["backdoor"],
         "category": "backdoor",
     },
-    "AML.T0018.000": {
-        "name": "Poison ML Model",
-        "tactic": "ML Attack Staging",
-        "url": "https://atlas.mitre.org/techniques/AML.T0018.000",
-        "description": "Adversary poisons the model itself via corrupted updates.",
+    "AML.T0147.002": {
+        "name": "Model Update Poisoning",
+        "tactic": "AI Attack Adaptation; Persistence",
+        "url": "https://atlas.mitre.org/techniques/AML.T0147.002",
+        "description": "Adversary submits malicious model parameters or updates to a collaborative learning process to influence the shared model.",
         "our_attacks": ["sign_flip", "gaussian_noise", "mean_shift", "alie"],
         "category": "model_poisoning",
     },
     "AML.T0043": {
         "name": "Craft Adversarial Data",
-        "tactic": "ML Attack Staging",
+        "tactic": "AI Attack Adaptation",
         "url": "https://atlas.mitre.org/techniques/AML.T0043",
         "description": "Adversary crafts data designed to mislead ML systems.",
         "our_attacks": ["gaussian_noise", "sign_flip", "alie", "mean_shift",
@@ -254,15 +260,15 @@ ATLAS_TECHNIQUES = {
     },
     "AML.T0043.004": {
         "name": "Insert Backdoor Trigger",
-        "tactic": "ML Attack Staging",
+        "tactic": "AI Attack Adaptation",
         "url": "https://atlas.mitre.org/techniques/AML.T0043.004",
         "description": "Adversary inserts trigger patterns into training data.",
         "our_attacks": ["backdoor"],
         "category": "backdoor_trigger",
     },
     "AML.T0015": {
-        "name": "Evade ML Model",
-        "tactic": "ML Evasion",
+        "name": "Evade AI Model",
+        "tactic": "Initial Access; Defense Evasion; Impact",
         "url": "https://atlas.mitre.org/techniques/AML.T0015",
         "description": "Adversary crafts inputs to evade ML model detection.",
         "our_attacks": [],
@@ -270,8 +276,8 @@ ATLAS_TECHNIQUES = {
         "our_mechanisms": ["stealth_norm_capping", "alie_distribution_aware"],
     },
     "AML.T0031": {
-        "name": "Erode ML Model Integrity",
-        "tactic": "ML Attack Staging",
+        "name": "Erode AI Model Integrity",
+        "tactic": "Impact",
         "url": "https://atlas.mitre.org/techniques/AML.T0031",
         "description": "Adversary degrades model performance over time.",
         "our_attacks": ["gaussian_noise", "sign_flip", "alie", "mean_shift"],
@@ -291,7 +297,7 @@ ATLAS_TECHNIQUES = {
     },
     "AML.T0042": {
         "name": "Verify Attack",
-        "tactic": "AI Attack Staging",
+        "tactic": "AI Attack Adaptation",
         "url": "https://atlas.mitre.org/techniques/AML.T0042",
         "description": "Adversary confirms attack works by testing against inference API "
                        "or offline model copy before full deployment.",
@@ -311,8 +317,8 @@ ATLAS_TECHNIQUES = {
         "our_mechanisms": ["fl_client_receives_global_model"],
     },
     "AML.T0007": {
-        "name": "Discover ML Artifacts",
-        "tactic": "Reconnaissance",
+        "name": "Discover AI Artifacts",
+        "tactic": "Discovery",
         "url": "https://atlas.mitre.org/techniques/AML.T0007",
         "description": "Adversary discovers information about ML artifacts.",
         "our_attacks": [],
@@ -327,12 +333,34 @@ ATLAS_TECHNIQUES = {
 # ---------------------------------------------------------------------------
 
 ATTACK_TO_TECHNIQUES = {
-    "gaussian_noise": ["AML.T0018.000", "AML.T0043", "AML.T0031"],
-    "sign_flip":      ["AML.T0018.000", "AML.T0043", "AML.T0031"],
-    "alie":           ["AML.T0018.000", "AML.T0043", "AML.T0015", "AML.T0031"],
-    "mean_shift":     ["AML.T0018.000", "AML.T0043", "AML.T0031"],
+    "gaussian_noise": ["AML.T0147.002", "AML.T0043", "AML.T0031"],
+    "sign_flip":      ["AML.T0147.002", "AML.T0043", "AML.T0031"],
+    "alie":           ["AML.T0147.002", "AML.T0043", "AML.T0015", "AML.T0031"],
+    "mean_shift":     ["AML.T0147.002", "AML.T0043", "AML.T0031"],
     "label_flip":     ["AML.T0020", "AML.T0043"],
-    "backdoor":       ["AML.T0018", "AML.T0020", "AML.T0043", "AML.T0043.004"],
+    "backdoor":       ["AML.T0147", "AML.T0020", "AML.T0043", "AML.T0043.004"],
+}
+
+# Why each attack maps to each technique, written against what the code in pytorchexample/task.py really does and the
+# official ATLAS 2026.11 technique descriptions (db/atlas_verified.json). `weak` lists links that fit the ATLAS wording
+# only loosely; they are kept for continuity with earlier reports but should not be cited as evidence. Reviewed 2026-12-03.
+ATTACK_MAPPING_RATIONALE = {
+    "gaussian_noise": {"why": "A malicious client submits a parameter update replaced by noise (update-space attack): fits Model Update Poisoning. "
+                              "Eroding integrity is the intended impact.",
+                       "weak": {"AML.T0043": "Craft Adversarial Data concerns model INPUTS; this attack alters updates, not data."}},
+    "sign_flip":      {"why": "A malicious client submits the negated update: Model Update Poisoning; impact is degraded accuracy.",
+                       "weak": {"AML.T0043": "Craft Adversarial Data concerns model INPUTS; this attack alters updates, not data."}},
+    "alie":           {"why": "Update shifted by z standard deviations of the honest updates so that it stays inside the honest distribution: "
+                              "Model Update Poisoning with an explicit defense-evasion goal (Evade AI Model is the closest tactic match).",
+                       "weak": {"AML.T0043": "Craft Adversarial Data concerns model INPUTS; ALIE crafts updates.",
+                                "AML.T0015": "Evade AI Model is defined for inference-time evasion; here it describes evasion of the aggregation defense."}},
+    "mean_shift":     {"why": "Update displaced along the honest mean: Model Update Poisoning.",
+                       "weak": {"AML.T0043": "Craft Adversarial Data concerns model INPUTS; this attack alters updates, not data."}},
+    "label_flip":     {"why": "Malicious clients flip training labels on their local data: Training Data Poisoning.",
+                       "weak": {"AML.T0043": "Craft Adversarial Data concerns inference inputs; label flipping edits training labels."}},
+    "backdoor":       {"why": "Malicious clients add a pixel patch trigger and relabel to a target class in their training data: Training Data Poisoning, "
+                              "and the poisoned model is Poison AI Model. The trigger is also what Insert Backdoor Trigger describes (at inference).",
+                       "weak": {"AML.T0043": "Craft Adversarial Data concerns inference inputs; the training-time trigger is better covered by T0020/T0147."}},
 }
 
 # Mechanism → ATLAS (non-attack-specific patterns)
@@ -369,12 +397,12 @@ ESTABLISHED_FINDINGS = set()
 FINDING_PATTERNS = {
     "defense_collapse": {
         "description": "Defense accuracy drops below 5% under attack",
-        "atlas_techniques": ["AML.T0031", "AML.T0018.000"],
+        "atlas_techniques": ["AML.T0031", "AML.T0147.002"],
         "severity": "critical",
     },
     "high_slipthrough": {
         "description": "Malicious clients pass aggregation filter at >50% rate",
-        "atlas_techniques": ["AML.T0015", "AML.T0018.000"],
+        "atlas_techniques": ["AML.T0015", "AML.T0147.002"],
         "severity": "high",
     },
     "trust_failure": {
@@ -384,7 +412,7 @@ FINDING_PATTERNS = {
     },
     "stealth_evasion": {
         "description": "Post-stealth malicious norm within honest p90 distribution",
-        "atlas_techniques": ["AML.T0015", "AML.T0018.000"],
+        "atlas_techniques": ["AML.T0015", "AML.T0147.002"],
         "severity": "medium",
     },
     "adaptive_convergence": {
@@ -404,7 +432,7 @@ FINDING_PATTERNS = {
     },
     "backdoor_success": {
         "description": "Backdoor ASR increased significantly under attack",
-        "atlas_techniques": ["AML.T0018", "AML.T0043.004"],
+        "atlas_techniques": ["AML.T0147", "AML.T0043.004"],
         "severity": "high",
     },
 }

@@ -1,0 +1,28 @@
+# Tiny settings so the example finishes in a few minutes on a laptop (MNIST, 10 clients, 3 rounds). These numbers say
+# nothing about robustness: for real results raise rounds (30-100), clients (50-100) and use 3+ seeds.
+# Every setting is documented in pyproject.toml; per-defense settings are in pytorchexample/strategy_params.py.
+
+# Clean run: no attack. Use it to see the training behaviour of a defense on its own.
+#   ./run.sh experiments/examples/clean.toml
+[experiment]
+name = "example-clean"
+seeds = [1337]
+database = false          # false = do not store in the results database (findings use a copy inside the experiment folder)
+
+[data]
+dataset = "ylecun/mnist"
+partitioner = "dirichlet"
+alpha = 0.5
+
+[model]
+name = "simple-cnn"
+
+[training]
+rounds = 3
+clients = 10
+
+[defense]
+name = "fedmedian"
+
+[attack]
+preset = "none"           # "none" = clean run only (no attacked runs, no baseline needed)

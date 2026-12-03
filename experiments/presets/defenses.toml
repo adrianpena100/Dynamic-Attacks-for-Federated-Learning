@@ -1,0 +1,24 @@
+# Default settings for each defense, applied automatically when an experiment file names it.
+# These replace the per-defense `if` blocks that used to live inside run_thesis_sweep.sh.
+# A defense with no section here just uses the defaults in pyproject.toml.
+# Anything you put under [advanced.run_config] in an experiment file wins over these.
+#
+# Trust weighting (strength, floor, warm-up) is NOT set here any more: its shared defaults live in
+# pytorchexample/trust_config.py (strength 1.0, floor 0.0, warm-up 0). Put trust-* keys under [defense] in your
+# experiment file or use trust-level = "full" to reproduce the earlier thesis sweeps (1.0 / 0.0 / 3 warm-up rounds).
+# Krum-family defenses need no entry: the number of malicious clients they assume is computed from the
+# attack settings (num-malicious-nodes = 0 means auto).
+
+[fedtrimmedavg]
+trimmed-beta = 0.24        # share trimmed from each end; must exceed the malicious fraction to help
+
+[foolsgold]
+
+[flram]
+flram-min-score = 0.05
+
+[mab-rfl]
+# A "MAB-RFL-inspired" reputation weighting, not a reimplementation of the published algorithm.
+mab-rfl-reputation-decay = 0.8
+mab-rfl-current-weight = 0.5
+mab-rfl-min-score = 0.05

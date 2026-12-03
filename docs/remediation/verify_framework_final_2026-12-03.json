@@ -1,0 +1,210 @@
+{
+  "results": [
+    {
+      "check": "static.compile",
+      "kind": "static",
+      "status": "PASS",
+      "detail": "all source files compile  [0s]"
+    },
+    {
+      "check": "static.pyproject_and_examples",
+      "kind": "static",
+      "status": "PASS",
+      "detail": "pyproject.toml parses; every shipped experiment and example file builds a plan  [0s]"
+    },
+    {
+      "check": "static.schema_loads",
+      "kind": "static",
+      "status": "PASS",
+      "detail": "schema creates 30 tables on a scratch database  [0s]"
+    },
+    {
+      "check": "static.kb_atlas_audit",
+      "kind": "static",
+      "status": "PARTIAL",
+      "detail": "no failures, warnings: ['metadata_url', 'atlas_weak_links']  [0s]"
+    },
+    {
+      "check": "components.unit_tests",
+      "kind": "components",
+      "status": "PASS",
+      "detail": "558 passed in 33.64s  [35s]"
+    },
+    {
+      "check": "config.pyproject_reference",
+      "kind": "static",
+      "status": "PASS",
+      "detail": "117 declared settings: all read by code, defense defaults match strategy_params.py, trust defaults centralised  [0s]"
+    },
+    {
+      "check": "strategies.initialize_all",
+      "kind": "static",
+      "status": "PASS",
+      "detail": "30 names/aliases build an attack-capable strategy (fltrust in e2e.all_strategies); unknown name and fedprox without mu are errors  [2s]"
+    },
+    {
+      "check": "strategies.overrides_reach_implementation",
+      "kind": "static",
+      "status": "PASS",
+      "detail": "7 overridden settings arrive in the strategy objects  [0s]"
+    },
+    {
+      "check": "modes.supported_and_unsupported",
+      "kind": "static",
+      "status": "PASS",
+      "detail": "27 supported mode combinations load; 6 unsupported ones are rejected with a readable message  [0s]"
+    },
+    {
+      "check": "config.per_defense_isolation_and_equivalence",
+      "kind": "static",
+      "status": "PASS",
+      "detail": "6 standalone runs resolve exactly as inside the sweep; no setting leaks between defenses  [0s]"
+    },
+    {
+      "check": "e2e.clean_fedavg",
+      "kind": "e2e",
+      "status": "PASS",
+      "detail": "1 run(s) finished, artifacts and effective config present  [35s]"
+    },
+    {
+      "check": "e2e.fixed_attack",
+      "kind": "e2e",
+      "status": "PASS",
+      "detail": "1 run(s) finished, artifacts and effective config present  [36s]"
+    },
+    {
+      "check": "e2e.adaptive_attack",
+      "kind": "e2e",
+      "status": "PASS",
+      "detail": "1 run(s) finished, artifacts and effective config present  [45s]"
+    },
+    {
+      "check": "e2e.changing_cohort",
+      "kind": "e2e",
+      "status": "PASS",
+      "detail": "1 run(s) finished, artifacts and effective config present  [41s]"
+    },
+    {
+      "check": "e2e.selection_defense",
+      "kind": "e2e",
+      "status": "PASS",
+      "detail": "1 run(s) finished, artifacts and effective config present  [38s]"
+    },
+    {
+      "check": "e2e.trust_defense",
+      "kind": "e2e",
+      "status": "PASS",
+      "detail": "1 run(s) finished, artifacts and effective config present  [37s]"
+    },
+    {
+      "check": "e2e.small_sweep",
+      "kind": "e2e",
+      "status": "PASS",
+      "detail": "4 runs, 2 findings, single-seed findings labelled preliminary  [1878s]"
+    },
+    {
+      "check": "e2e.stacked_layers",
+      "kind": "e2e",
+      "status": "PASS",
+      "detail": "1 run(s) finished, artifacts and effective config present  [50s]"
+    },
+    {
+      "check": "e2e.fixed_logging_contents",
+      "kind": "e2e",
+      "status": "PASS",
+      "detail": "1 run(s) finished, artifacts and effective config present  [41s]"
+    },
+    {
+      "check": "e2e.per_defense_overrides",
+      "kind": "e2e",
+      "status": "PASS",
+      "detail": "overrides reach their own defense only; trust settings recorded only for the trust defense  [107s]"
+    },
+    {
+      "check": "e2e.femnist_default_protocol",
+      "kind": "e2e",
+      "status": "PASS",
+      "detail": "FEMNIST default = heldout-writers-v1, fraction 0.1, source 'default', no overlap with training data  [124s]"
+    },
+    {
+      "check": "e2e.all_strategies",
+      "kind": "e2e",
+      "status": "PASS",
+      "detail": "all 16 built-in strategies trained 2 rounds and logged evaluation  [558s]"
+    },
+    {
+      "check": "e2e.backdoor_asr",
+      "kind": "e2e",
+      "status": "PASS",
+      "detail": "2 run(s) finished, artifacts and effective config present  [83s]"
+    },
+    {
+      "check": "integration.asr_consistency",
+      "kind": "integration",
+      "status": "PASS",
+      "detail": "ASR protocol, triggered / no-trigger / adjusted rates agree across files, report, index and database  [0s]"
+    },
+    {
+      "check": "integration.logging_matches_database",
+      "kind": "integration",
+      "status": "PASS",
+      "detail": "2 experiment(s): execution records and accuracy in the database equal the artifacts  [0s]"
+    },
+    {
+      "check": "integration.stage_status_and_agent_tools",
+      "kind": "integration",
+      "status": "PASS",
+      "detail": "stage statuses recorded; all 9 agent tools return data scoped to this experiment (no model was called)  [0s]"
+    },
+    {
+      "check": "integration.standalone_vs_sweep_effective_config",
+      "kind": "integration",
+      "status": "PASS",
+      "detail": "the same defense/attack resolves to an identical effective configuration standalone and inside a sweep  [0s]"
+    },
+    {
+      "check": "integration.post_run_analysis",
+      "kind": "integration",
+      "status": "PASS",
+      "detail": "post_run_analysis.py exit 0  [0s]"
+    },
+    {
+      "check": "integration.database_ingest",
+      "kind": "integration",
+      "status": "PASS",
+      "detail": "4 runs, client metrics, provenance, 2 matched comparisons, FK clean  [0s]"
+    },
+    {
+      "check": "integration.html_report",
+      "kind": "integration",
+      "status": "PASS",
+      "detail": "report.html present (21664 bytes)  [0s]"
+    },
+    {
+      "check": "cuda.label_flip_and_training",
+      "kind": "gap",
+      "status": "NOT APPLICABLE",
+      "detail": "no CUDA device on this machine; the CUDA label-flip fix (H5) is verified on CPU/MPS only  [0s]"
+    },
+    {
+      "check": "agent.live_model_call",
+      "kind": "gap",
+      "status": "SKIPPED",
+      "detail": "live model calls are opt-in and paid; the agent loop is covered with a scripted fake provider in tests/test_agent_tools.py  [0s]"
+    },
+    {
+      "check": "methodology.multi_seed_replication",
+      "kind": "gap",
+      "status": "NOT IMPLEMENTED",
+      "detail": "multi-seed confidence intervals are not computed by the framework yet (findings only count matched seeds)  [0s]"
+    }
+  ],
+  "counts": {
+    "PASS": 29,
+    "PARTIAL": 1,
+    "NOT APPLICABLE": 1,
+    "SKIPPED": 1,
+    "NOT IMPLEMENTED": 1
+  },
+  "quick": false
+}

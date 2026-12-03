@@ -10,6 +10,8 @@ import statistics
 from pathlib import Path
 from typing import Dict, List, Tuple
 
+import asr_common
+
 
 def _read_metric_points(csv_path: Path) -> List[Tuple[int, float]]:
     if not csv_path.exists():
@@ -94,6 +96,19 @@ def _build_narrative(runs: List[Dict[str, object]]) -> str:
 
     run_with_last = [r for r in runs if r["last_acc"] is not None]
     run_with_asr = [r for r in runs if r["max_asr"] is not None]
+    # A backdoor rate is only an attack result if backdoor poisoning actually ran, and rates of different protocols are not
+    # pooled (legacy-v1 counted samples already of the target class). Keep the dominant protocol, say what was left out.
+    asr_notes: List[str] = []
+    no_poison = [r for r in run_with_asr if r.get("asr_poisoning") is False]
+    if no_poison:
+        asr_notes.append(f"{len(no_poison)} run(s) have a backdoor rate but no backdoor poisoning ran, so they are not counted as attack results")
+        run_with_asr = [r for r in run_with_asr if r.get("asr_poisoning") is not False]
+    protocols = sorted({str(r.get("asr_protocol")) for r in run_with_asr})
+    if len(protocols) > 1:
+        keep = max(protocols, key=lambda pr: sum(1 for r in run_with_asr if r.get("asr_protocol") == pr))
+        asr_notes.append(f"the runs use different backdoor protocols {protocols}; only {keep} runs are used for ASR statements")
+        run_with_asr = [r for r in run_with_asr if r.get("asr_protocol") == keep]
+    asr_unit = "triggered target rate (ASR)" 
 
     best_last = max(run_with_last, key=lambda r: float(r["last_acc"])) if run_with_last else None
     worst_last = min(run_with_last, key=lambda r: float(r["last_acc"])) if run_with_last else None
@@ -116,7 +131,7 @@ def _build_narrative(runs: List[Dict[str, object]]) -> str:
         paragraphs.append(
             f"Across all runs, the best final clean accuracy is {float(best_last['last_acc']):.4f} "
             f"({best_last['label']}), while the worst final clean accuracy is {float(worst_last['last_acc']):.4f} "
-            f"({worst_last['label']}). The highest observed ASR is {float(worst_asr['max_asr']):.4f} "
+            f"({worst_last['label']}). The highest observed peak triggered target rate (ASR) is {float(worst_asr['max_asr']):.4f} "
             f"({worst_asr['label']}). This spread indicates large sensitivity to policy and schedule choices "
             f"even when all runs share the same global training setup."
         )
@@ -135,8 +150,12 @@ def _build_narrative(runs: List[Dict[str, object]]) -> str:
         asr_top3 = sorted(run_with_asr, key=lambda r: float(r["max_asr"]), reverse=True)[:3]
         asr_text = ", ".join(f"{r['label']} ({float(r['max_asr']):.4f})" for r in asr_top3)
         paragraphs.append(
-            f"The three highest-ASR runs are {asr_text}, which pinpoints where backdoor risk concentrates in this sweep."
+            f"The three runs with the highest peak triggered target rate are {asr_text}. This is the raw rate on triggered inputs; "
+            f"see the no-trigger rate before reading it as backdoor success."
         )
+
+    if asr_notes:
+        paragraphs.append("Backdoor metric notes: " + "; ".join(asr_notes) + ".")
 
     if worst_min_acc is not None:
         paragraphs.append(
@@ -434,7 +453,8 @@ def main() -> None:
 
             min_acc = min(acc_values) if acc_values else None
             last_acc = acc_values[-1] if acc_values else None
-            max_asr = max(asr_values) if asr_values else None
+            max_asr = max(asr_values) if asr_values else None        # peak TRIGGERED target rate (legacy value kept)
+            asr_info = asr_common.asr_summary(run_path)
 
             run_stats.append(
                 {
@@ -452,6 +472,9 @@ def main() -> None:
                     "min_acc": min_acc,
                     "last_acc": last_acc,
                     "max_asr": max_asr,
+                    "asr_protocol": asr_info["protocol"],
+                    "asr_poisoning": asr_info.get("poisoning_occurred"),
+                    "asr_adjusted_peak": asr_info.get("adjusted_peak"),
                     "attack_window_acc": _mean_in_window(acc_points, start, end),
                     "pre_attack_acc": _mean_before(acc_points, start),
                     "post_attack_acc": _mean_after(acc_points, end),

@@ -1,0 +1,81 @@
+# YOUR experiment. Edit this file, then run:  ./run.sh   (./run.sh --dry-run shows the plan first)
+# Delete this file to make ./run.sh run a single run from pyproject.toml instead.
+
+# Experiment template. Copy this file, edit it, then run:
+#   ./run.sh experiments/my-experiment.toml --dry-run     (shows how many runs it will launch)
+#   ./run.sh experiments/my-experiment.toml
+#
+# RULE: write a single value for one setting, or a LIST to try several. Lists are combined, so
+#   3 defenses x 2 attacks x 3 seeds = 18 attacked runs
+#   3 defenses x 3 seeds             =  9 clean baseline runs (added automatically)
+#   total                            = 27 runs
+# Every attacked run has a matching clean baseline (same data, model, defense and seed), so damage
+# is always measured against the right comparison.
+#
+# Anything not listed here can be set under [advanced.run_config] using the raw key names from
+# pyproject.toml. Names of attacks and their settings: experiments/presets/attacks.toml.
+# Default settings per defense: experiments/presets/defenses.toml.
+
+[experiment]
+name = "my-experiment"
+seeds = [1337]               # use 3 or more seeds before drawing conclusions
+baselines = true             # add a clean run per defense/seed (keep this true to measure damage)
+database = true              # store results in the database (db/dynamic_fl.sqlite). false = logs only, or a path to your own .sqlite
+# timeout_minutes = 30         # stop a run that hangs (0 = no limit); retries = 1 tries it once more
+png_graphs = false           # true = also write the ~48 PNG charts per run (report.html already covers them)
+# federation = "local-simulation-gpu"   # optional: a profile from pyproject.toml
+
+[data]
+dataset = "flwrlabs/femnist"   # image, text, tabular and audio datasets are checked automatically
+partitioner = "dirichlet"      # iid | dirichlet | natural (natural = the dataset's own client split, e.g. FEMNIST writers)
+alpha = 0.5                    # dirichlet only: 0.5 = moderately non-IID, 0.1 = severe. Try [0.1, 0.5] to compare
+
+[model]
+name = "auto"                  # auto = what fits the data type; vision options: simple-cnn, resnet18
+
+[training]
+rounds = 30
+clients = 100                  # also sets the number of simulated clients
+local_epochs = 1
+learning_rate = 0.1
+batch_size = 32
+# fraction_evaluate = 0.1      # share of clients that evaluate each round (smaller = faster)
+# max_central_eval_examples = 5000   # cap on the server-side test set (0 = use all)
+
+[defense]
+# fedavg, fedmedian, fedtrimmedavg, krum, multikrum, bulyan, foolsgold, flram, mab-rfl, fltrust, ...
+name = ["fedmedian", "multikrum"]
+
+[attack]
+# fixed-*  : one attack, same malicious clients every round
+# mab-*    : a bandit picks the attack each round (sticky / churn / random = how malicious clients are chosen)
+# "none" means no attack (clean runs only)
+preset = ["fixed-alie", "mab-churn"]
+malicious_fraction = 0.25
+# start_round = 10             # delayed onset: the attack begins at this round
+
+# ---- Cohort scheduling: which clients are malicious, and when they change ----
+# (the preset sets a default; uncomment to override. Any list is swept.)
+# selection = "churn"          # sticky = same clients all run | churn = replace some each round | per_round_random
+# churn_fraction = 0.5         # churn: share of malicious clients replaced each round
+# churn_min_replace = 2        # churn: replace at least this many
+# cooldown_rounds = 2          # churn: a replaced client stays out for this many rounds
+# sticky_rounds = 5            # sticky: rounds before the set may rotate (0 = never)
+
+# ---- Bandit attacker (presets mab-*): how it learns ----
+# epsilon = [0.05, 0.2, 0.5]   # exploration probability (a list sweeps it: one run per value)
+# reward_source = "client"     # "client" = what malicious clients observe | "server" = global test accuracy
+# window = 5                   # rewards averaged when ranking attacks
+# patience = 2                 # failures in a row before it is forced to switch
+# burn_in_rounds = 1           # initial rounds that pick at random
+# metric = "accuracy"          # feedback metric; goal = "minimize" | "below" (with target = 0.2)
+
+# ---- Which attacks the attacker may use, and how strong they are ----
+# arms = ["sign_flip", "alie"]                   # the bandit's choices (default: all six)
+# arms = [["alie"], ["alie", "sign_flip"]]       # a list of lists sweeps arm sets
+# weights = { sign_flip = 1, alie = 3 }          # like arms, with sampling weights (for weighted_random)
+# params = { sign_flip = { alpha = 2.0 }, backdoor = { poison_rate = 0.3 } }   # strength of single attacks
+# layering = "fixed"           # stack several attacks per round: single | fixed | sample_k (see layers, layered_k)
+
+# [advanced.run_config]
+# "trimmed-beta" = 0.3         # raw pyproject.toml key names; these override everything above

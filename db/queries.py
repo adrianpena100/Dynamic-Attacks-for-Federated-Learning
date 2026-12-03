@@ -10,10 +10,11 @@ These queries are designed for an AI agent to identify:
   - configurations worth testing next
 """
 
+import os
 import sqlite3
 from pathlib import Path
 
-DB_PATH = Path(__file__).parent / "dynamic_fl.sqlite"
+DB_PATH = Path(os.environ.get("DYNAMIC_FL_DB") or Path(__file__).parent / "dynamic_fl.sqlite")
 
 
 def get_conn():

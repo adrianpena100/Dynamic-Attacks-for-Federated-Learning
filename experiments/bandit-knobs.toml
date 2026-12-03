@@ -1,0 +1,41 @@
+# Bandit attacker: how do its settings change what it learns?
+# The attacker picks one of its attacks each round with an epsilon-greedy bandit and learns from a reward.
+# This file sweeps the exploration rate (epsilon), limits the attacks it may choose from (arms) and
+# reads its reward from the global test accuracy instead of what its own clients see.
+# 1 defense x 2 epsilons + 1 clean baseline = 3 short runs. 3 rounds is only enough to see the mechanics.
+#
+#   ./run.sh experiments/bandit-knobs.toml --dry-run
+#   ./run.sh experiments/bandit-knobs.toml
+# Then open the run's report.html and look at "What the adaptive attacker learned".
+
+[experiment]
+name = "bandit-knobs"
+seeds = [1337]
+database = false
+timeout_minutes = 10          # stop a run that hangs instead of waiting forever (0 = no limit)
+retries = 1                    # try a failed or timed-out run once more
+
+[data]
+dataset = "ylecun/mnist"
+partitioner = "dirichlet"
+alpha = 0.5
+
+[model]
+name = "simple-cnn"
+
+[training]
+rounds = 3
+clients = 10
+
+[defense]
+name = "fedmedian"
+
+[attack]
+preset = "mab-churn"           # bandit picks the attack, half the malicious clients replaced each round
+malicious_fraction = 0.3
+epsilon = [0.05, 0.5]          # exploration probability: the list is the sweep
+arms = ["sign_flip", "alie", "mean_shift"]   # the attacks the bandit may choose from (default: all six)
+reward_source = "server"       # "client" = what malicious clients see | "server" = global test accuracy
+# window = 5                   # rewards averaged when ranking attacks
+# patience = 2                 # failures in a row before a forced switch
+# burn_in_rounds = 1           # initial rounds that pick at random

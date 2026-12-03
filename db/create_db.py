@@ -115,14 +115,14 @@ def insert_runs(conn, sweep_id):
         label = f"BASELINE_clean" if is_bl else f"PILOT_ALL_ADAPTIVE_CHURN"
         conn.execute(
             """INSERT INTO runs VALUES
-               (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+               (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (rid, sweep_id, label,
              f"{strategy}__femnist__noniid__2026-05-22",
              f"logs/sweeps/pilot_vuln_dummy/{rid}",
              strategy, "flwrlabs/femnist", "dirichlet", 0.5, 0,
              1337, 10, 30, 1.0, 1, 0.01, 32,
              1 if is_bl else 0, 0 if is_bl else 1,
-             atk_mode, sel_mode, lay_mode, churn,
+             atk_mode, "server", sel_mode, lay_mode, churn,
              0 if not is_bl else None, 30 if not is_bl else None,
              3.0 if not is_bl else None,
              0.3 if not is_bl else None,
@@ -583,9 +583,9 @@ def insert_agent_recommendations(conn, run_ids):
          "attacks with churn scheduling. Churn resets reputation history."),
     ]
     atlas_info = {
-        "bulyan": ("AML.T0018.000,AML.T0031,AML.T0015", "known_weakness"),
-        "fltrust": ("AML.T0018.000,AML.T0031", "reproduced"),
-        "mab-rfl": ("AML.T0018.000,AML.T0015,AML.T0031", "candidate_new"),
+        "bulyan": ("AML.T0147.002,AML.T0031,AML.T0015", "known_weakness"),
+        "fltrust": ("AML.T0147.002,AML.T0031", "reproduced"),
+        "mab-rfl": ("AML.T0147.002,AML.T0015,AML.T0031", "candidate_new"),
     }
     for strategy, attack, weakness, effectiveness, evidence, priority, config, rationale in recs:
         atk_run = None
@@ -596,7 +596,7 @@ def insert_agent_recommendations(conn, run_ids):
         atlas_ids, novelty = atlas_info.get(strategy, ("", "needs_testing"))
         conn.execute(
             """INSERT INTO agent_recommendations VALUES
-               (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+               (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (f"rec_{_uid()}", "2026-05-22T12:00:00", atk_run,
              strategy, attack, "flwrlabs/femnist",
              "adaptive" if strategy != "mab-rfl" else "weighted_random",
@@ -604,7 +604,7 @@ def insert_agent_recommendations(conn, run_ids):
              "single" if strategy != "mab-rfl" else "sample_k",
              weakness, effectiveness, evidence, priority,
              config, rationale,
-             atlas_ids, novelty),
+             atlas_ids, novelty, None, None),
         )
 
 

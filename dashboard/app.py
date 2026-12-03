@@ -606,7 +606,7 @@ class RunManager:
 
     def _execute(self, session: SessionState) -> None:
         known_runs = {safe_rel(path) for path in sorted_run_dirs()}
-        command = ["bash", "./run.sh"]
+        command = ["bash", "./run.sh", "--single"]   # one run from pyproject.toml, even if experiment.toml exists
         cfg = run_config_string(session.run_config_overrides)
         if cfg:
             command.extend(["--run-config", cfg])

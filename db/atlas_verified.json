@@ -1,0 +1,97 @@
+{
+  "source": "https://github.com/mitre-atlas/atlas-data/blob/main/dist/v6/ATLAS-2026.11.yaml",
+  "atlas_version": "2026.11",
+  "verified_on": "2026-12-02",
+  "note": "Official names and tactics for the ATLAS techniques this project uses. Used by tests/test_atlas_mapping.py to catch drift. Which of our attacks map to which technique is still a tentative judgement.",
+  "techniques": {
+    "AML.T0020": {
+      "name": "Training Data Poisoning",
+      "tactics": [
+        "Persistence"
+      ],
+      "description": "Adversaries may manipulate data used for training or fine-tuning an AI model to influence the resulting model's behavior. Adversaries may add, remove, or modify data samples; alter labels or annotations; or manipulate feedback and data-collection processes."
+    },
+    "AML.T0147": {
+      "name": "Poison AI Model",
+      "tactics": [
+        "AI Attack Adaptation",
+        "Persistence"
+      ],
+      "description": "Adversaries may deliberately train or interfere with the learning of an AI model to introduce malicious behavior or degrade its performance. They may conduct training or finetuning themselves, manipulate the process used to train a target model, introduce poisoned training data, or supply malicious "
+    },
+    "AML.T0147.000": {
+      "name": "Training on Poisoned Data",
+      "tactics": [
+        "AI Attack Adaptation",
+        "Persistence"
+      ],
+      "description": "An AI model may be trained or finetuned using poisoned data to introduce adversary-selected behavior. Adversaries may perform the training themselves or cause a victim's training pipeline to incorporate poisoned data. Data samples, annotations, or feedback are crafted to influence the resulting mode"
+    },
+    "AML.T0147.002": {
+      "name": "Model Update Poisoning",
+      "tactics": [
+        "AI Attack Adaptation",
+        "Persistence"
+      ],
+      "description": "Adversaries may submit malicious model parameters or parameter updates to a collaborative learning process to influence the resulting shared model. They may control one or more participating clients and construct contributions that introduce backdoors or otherwise redirect the aggregated model's beh"
+    },
+    "AML.T0043": {
+      "name": "Craft Adversarial Data",
+      "tactics": [
+        "AI Attack Adaptation"
+      ],
+      "description": "Adversarial data are inputs to an AI model that have been modified such that they cause the adversary's desired effect in the target model."
+    },
+    "AML.T0043.004": {
+      "name": "Insert Backdoor Trigger",
+      "tactics": [
+        "AI Attack Adaptation"
+      ],
+      "description": "The adversary may add a perceptual trigger into inference data."
+    },
+    "AML.T0015": {
+      "name": "Evade AI Model",
+      "tactics": [
+        "Initial Access",
+        "Defense Evasion",
+        "Impact"
+      ],
+      "description": "Adversaries can [Craft Adversarial Data](/techniques/AML.T0043) that prevents an AI model from correctly identifying the contents of the data or [Generate Deepfakes](/techniques/AML.T0088) that fool an AI model expecting authentic data."
+    },
+    "AML.T0031": {
+      "name": "Erode AI Model Integrity",
+      "tactics": [
+        "Impact"
+      ],
+      "description": "Adversaries may degrade the target model's performance with adversarial data inputs to erode confidence in the system over time."
+    },
+    "AML.T0040": {
+      "name": "AI Model Inference API Access",
+      "tactics": [
+        "AI Model Access"
+      ],
+      "description": "Adversaries may gain access to a model via legitimate access to the inference API."
+    },
+    "AML.T0042": {
+      "name": "Verify Attack",
+      "tactics": [
+        "AI Attack Adaptation"
+      ],
+      "description": "Adversaries can verify the efficacy of their attack via an inference API or access to an offline copy of the target model."
+    },
+    "AML.T0044": {
+      "name": "Full AI Model Access",
+      "tactics": [
+        "AI Model Access"
+      ],
+      "description": "Adversaries may gain full \"white-box\" access to an AI model. This means the adversary has complete knowledge of the model architecture, its parameters, and class ontology. They may exfiltrate the model to [Craft Adversarial Data](/techniques/AML.T0043) and [Verify Attack](/techniques/AML.T0042) in a"
+    },
+    "AML.T0007": {
+      "name": "Discover AI Artifacts",
+      "tactics": [
+        "Discovery"
+      ],
+      "description": "Adversaries may search private sources to identify AI learning artifacts that exist on the system and gather information about them. These artifacts can include models, datasets, and model configurations. Adversaries may search the software stack used to train and deploy models, training and testing"
+    }
+  }
+}

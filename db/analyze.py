@@ -10,6 +10,7 @@ Usage:
 """
 
 import json
+import os
 import sqlite3
 import sys
 import uuid
@@ -17,7 +18,7 @@ from datetime import datetime
 from pathlib import Path
 
 DB_DIR = Path(__file__).parent
-DB_PATH = DB_DIR / "dynamic_fl.sqlite"
+DB_PATH = Path(os.environ.get("DYNAMIC_FL_DB") or DB_DIR / "dynamic_fl.sqlite")
 REPORT_PATH = DB_DIR.parent / "docs" / "reports"
 
 sys.path.insert(0, str(DB_DIR))
@@ -720,7 +721,7 @@ def generate_report(conn, findings):
     for row in bc_rows:
         r = dict(row)
         collapse = "YES" if r["collapse_detected"] else "no"
-        category = "AML.T0031" if r["collapse_detected"] else "AML.T0018.000"
+        category = "AML.T0031" if r["collapse_detected"] else "AML.T0147.002"
         lines.append(
             f"| {r['strategy']} | {r['clean_final_accuracy']:.3f} | "
             f"{r['attacked_final_accuracy']:.3f} | "

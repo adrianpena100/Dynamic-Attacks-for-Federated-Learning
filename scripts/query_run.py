@@ -8,12 +8,13 @@ Usage:
 
 import argparse
 import json
+import os
 import sqlite3
 import sys
 from pathlib import Path
 
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
-DB_PATH = _PROJECT_ROOT / "db" / "dynamic_fl.sqlite"
+DB_PATH = Path(os.environ.get("DYNAMIC_FL_DB") or _PROJECT_ROOT / "db" / "dynamic_fl.sqlite")
 
 
 def _find_run(conn: sqlite3.Connection, run_basename: str) -> dict | None:

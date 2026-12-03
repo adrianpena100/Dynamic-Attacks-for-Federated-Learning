@@ -353,14 +353,14 @@ def fig_landscape_combined():
         return im
 
     im = _draw(ax_f, Mf, "(a) FEMNIST — 62 classes, Dir(0.5), 50 rounds")
-    _draw(ax_c, Mc, "(b) CIFAR-100 — 100 classes, Dir(1.0), 100 rounds  (MAB partial†)")
+    _draw(ax_c, Mc, "(b) CIFAR-100 — 100 classes, Dir(1.0), 100 rounds")
 
     cb = fig.colorbar(im, ax=[ax_f, ax_c], fraction=0.022, pad=0.02)
     cb.set_label("Accuracy drop vs matched clean baseline (pp)", fontsize=8)
     cb.ax.tick_params(labelsize=7)
     fig.text(0.01, 0.005,
-             "† Gray = MAB in progress. Black box = strongest fixed attack; "
-             "dashed green = strongest MAB schedule. Negative pp = attacked run exceeded its clean baseline (seed artifact).",
+             "Black box = strongest fixed attack. Dashed green = strongest MAB schedule. "
+             "Negative pp = attacked run finished above its matched clean baseline.",
              fontsize=6, color=OK["gray"], ha="left", wrap=True)
     save(fig, "fig_landscape_combined")
 
@@ -516,6 +516,8 @@ def _multimetric_dataset(audit, label, note=""):
 
 
 def _backdoor_dataset(audit, label, note=""):
+    # Values are the triggered target rate as logged. Sweeps made before the backdoor-ASR fix use the legacy v1 protocol
+    # (it also counts inputs already of the target class); they must not be mixed with v2 runs in one figure.
     fig, axes = plt.subplots(2, 3, figsize=(COL2, 4.0), sharex=True, sharey=True)
     for idx, d in enumerate(DEF_ORDER):
         ax = axes[idx // 3][idx % 3]
@@ -529,7 +531,7 @@ def _backdoor_dataset(audit, label, note=""):
         ax.set_title(DEF_LABEL[d], fontsize=8)
         ax.set_ylim(0, 50)
         if idx % 3 == 0:
-            ax.set_ylabel("Backdoor ASR (%)")
+            ax.set_ylabel("Triggered target rate (%)")
         if idx // 3 == 1:
             ax.set_xlabel("Round")
     handles, labels_l = axes[0][0].get_legend_handles_labels()

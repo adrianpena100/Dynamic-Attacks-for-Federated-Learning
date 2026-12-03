@@ -35,7 +35,7 @@ import shlex
 import shutil
 import subprocess
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -55,6 +55,10 @@ class ParsedMetrics:
     # Optional per-client metrics parsed from explicit client log lines.
     # phase (train_client/evaluate_client) -> client_id -> metric -> list[(round, value)]
     per_client: Dict[str, Dict[str, Dict[str, List[Tuple[int, float]]]]]
+
+    # Evaluation of the initial (untrained) model, round 0. Kept OUT of `series` so the per-round CSVs, plots and
+    # analyses keep starting at round 1; written to metrics/evaluate_server_round0.csv.
+    round0: Dict[str, float] = field(default_factory=dict)
 
     def to_jsonable(self) -> Dict[str, Dict[str, List[Dict[str, Any]]]]:
         out: Dict[str, Dict[str, List[Dict[str, Any]]]] = {}
@@ -112,6 +116,8 @@ class ParseState:
     current_round: Optional[int] = None
     current_stage: Optional[str] = None  # train/evaluate
     last_line_was_global_eval: bool = False
+    round0: Dict[str, float] = field(default_factory=dict)
+    malformed_lines: int = 0   # metric lines that were recognised but could not be parsed (reported, not hidden)
 
     series: Dict[str, Dict[str, List[Tuple[int, float]]]] = None  # type: ignore[assignment]
     by_round: Dict[int, Dict[str, Dict[str, float]]] = None  # type: ignore[assignment]
@@ -288,6 +294,7 @@ class ParseState:
             frag = line.split("Aggregated MetricRecord:", 1)[1].strip()
             d = _safe_literal_dict(frag)
             if d is None:
+                self.malformed_lines += 1
                 return
 
             # Prefer inferring phase from metric names (more robust than relying on
@@ -314,6 +321,19 @@ class ParseState:
                 ] = value_f
             return
 
+        # Round 0: evaluation of the initial (untrained) global model, printed once by Flower before round 1.
+        if "Initial global evaluation results:" in line:
+            d0 = _safe_literal_dict(line.split("Initial global evaluation results:", 1)[1].strip())
+            if d0 is None:
+                self.malformed_lines += 1      # counted and reported, never silently dropped
+                return
+            for k, v in d0.items():
+                value_f = _coerce_metric_value(v)
+                if value_f is None:
+                    continue
+                self.round0[str(k)] = value_f
+            return
+
         # Server-side MetricRecord (centralized evaluation)
         if "MetricRecord:" in line and self.last_line_was_global_eval:
             if self.current_round is None:
@@ -321,6 +341,7 @@ class ParseState:
             frag = line.split("MetricRecord:", 1)[1].strip()
             d = _safe_literal_dict(frag)
             if d is None:
+                self.malformed_lines += 1
                 return
             for k, v in d.items():
                 value_f = _coerce_metric_value(v)
@@ -361,6 +382,7 @@ class ParseState:
             by_round=self.by_round,
             sampling=self.sampling,
             per_client=getattr(self, "_per_client", {}),
+            round0=dict(self.round0),
         )
 
 
@@ -2483,6 +2505,18 @@ def _coerce_metric_value(value: Any) -> Optional[float]:
     return None
 
 
+def _append_runtime_warning(run_dir: Path, kind: str, message: str) -> None:
+    """Append one row to summaries/runtime_warnings.csv (the same file the server writes its own warnings to)."""
+    path = Path(run_dir) / "summaries" / "runtime_warnings.csv"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    new = not path.exists()
+    with path.open("a", encoding="utf-8", newline="") as f:
+        w = csv.writer(f)
+        if new:
+            w.writerow(["round", "kind", "message"])
+        w.writerow(["", kind, message])
+
+
 def parse_flwr_output(stdout_text: str) -> ParsedMetrics:
     """Extract per-round metrics from Flower output."""
     state = ParseState()
@@ -2508,6 +2542,13 @@ def write_metrics(run_dir: Path, parsed: ParsedMetrics) -> Path:
             json.dumps(_jsonify_nested(parsed.per_client), indent=2, sort_keys=True),
             encoding="utf-8",
         )
+
+    if parsed.round0:
+        with (metrics_dir / "evaluate_server_round0.csv").open("w", encoding="utf-8", newline="") as f0:
+            w0 = csv.writer(f0)
+            w0.writerow(["metric", "value"])
+            for k0, v0 in sorted(parsed.round0.items()):
+                w0.writerow([k0, v0])
 
     # Round-wise snapshots (easier to browse/paginate)
     rounds_dir = run_dir / "rounds"
@@ -2832,6 +2873,7 @@ def run_flwr_streaming(
     stdout_log_path: Path,
     *,
     live_output_stream = None,
+    federation_config: Optional[str] = None,
 ) -> Tuple[int, ParseState]:
     """Run Flower and stream logs to the terminal while parsing metrics."""
 
@@ -2857,6 +2899,9 @@ def run_flwr_streaming(
         cmd.append(federation)
     if run_config:
         cmd.extend(["--run-config", run_config])
+    if federation_config:
+        # e.g. "num-supernodes=10" to run with fewer simulated clients than pyproject.toml defines.
+        cmd.extend(["--federation-config", federation_config])
 
     env = os.environ.copy()
 
@@ -2932,6 +2977,12 @@ def main() -> int:
         help="Optional federation name (e.g. local-simulation-gpu).",
     )
     parser.add_argument(
+        "--federation-config",
+        type=str,
+        default=None,
+        help='Optional federation override passed to `flwr run` (e.g. "num-supernodes=10").',
+    )
+    parser.add_argument(
         "--run-config",
         type=str,
         default=None,
@@ -2948,6 +2999,11 @@ def main() -> int:
         type=Path,
         default=None,
         help="Path to an existing logs/<run>/ folder to regenerate metrics/graphs from stdout.log.",
+    )
+    parser.add_argument(
+        "--no-png",
+        action="store_true",
+        help="Skip the PNG charts (about 45 files per run). The CSV/JSON data is unchanged and report.html replaces the charts.",
     )
     parser.add_argument(
         "--print-log-dir",
@@ -3075,16 +3131,22 @@ def main() -> int:
         run_config,
         stdout_log_path,
         live_output_stream=live_output_stream,
+        federation_config=args.federation_config,
     )
     # Stderr is merged into stdout for faithful live output.
     stderr_log_path.write_text("", encoding="utf-8")
 
     parsed = state.finalize()
+    if state.malformed_lines:
+        msg = f"{state.malformed_lines} metric line(s) in stdout.log could not be parsed, so some per-round metrics may be missing"
+        print(f"[WARNING] {msg}", file=sys.stderr)
+        _append_runtime_warning(run_dir, "metric_lines_unparsed", msg)
     write_metrics(run_dir, parsed)
-    graphs_dir = maybe_write_graphs(run_dir, parsed)
+    graphs_dir = None if args.no_png else maybe_write_graphs(run_dir, parsed)
     _write_label_distribution_artifacts(run_dir, parsed)
     _maybe_write_attack_summary_md(run_dir)
-    _maybe_write_research_plots(run_dir)
+    if not args.no_png:
+        _maybe_write_research_plots(run_dir)
 
     # Print a short summary for humans.
     # In --print-log-dir mode, keep stdout machine-readable for the caller.
@@ -3109,7 +3171,7 @@ def main() -> int:
             "Enable with: --run-config \"emit-client-metrics=true\"",
             file=summary_stream,
         )
-    if graphs_dir is None:
+    if graphs_dir is None and not args.no_png:
         print(
             "Graphs not generated (matplotlib missing). Install with: pip install matplotlib",
             file=summary_stream,

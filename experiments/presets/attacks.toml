@@ -1,0 +1,88 @@
+# Named attack presets for experiment files (experiments/*.toml).
+#
+# In an experiment file you write:   [attack]  preset = ["fixed-alie", "mab-churn"]
+# Each name below is a bundle of run-config keys (the same keys as pyproject.toml, with dashes).
+# Edit or add your own: a new [section] with a name is all it takes.
+# "none" (or "off") is built in and means "clean run, no attack".
+#
+# Two families, matching the thesis design:
+#   fixed-*  the attacker always uses ONE attack, the same malicious clients every round (sticky)
+#   mab-*    the attacker picks its attack each round with an epsilon-greedy bandit;
+#            the suffix says how malicious clients are chosen:
+#              sticky = same clients all run, churn = half replaced each round, random = fresh set each round
+
+[fixed-gaussian-noise]
+description = "Always Gaussian noise, same malicious clients every round"
+attack-preset = "gaussian_noise_only"
+attack-mode = "weighted_random"
+attack-selection-mode = "sticky"
+
+[fixed-sign-flip]
+description = "Always sign flip, same malicious clients every round"
+attack-preset = "sign_flip_only"
+attack-mode = "weighted_random"
+attack-selection-mode = "sticky"
+
+[fixed-alie]
+description = "Always ALIE (a little is enough), same malicious clients every round"
+attack-preset = "alie_only"
+attack-mode = "weighted_random"
+attack-selection-mode = "sticky"
+
+[fixed-mean-shift]
+description = "Always mean shift, same malicious clients every round"
+attack-preset = "mean_shift_only"
+attack-mode = "weighted_random"
+attack-selection-mode = "sticky"
+
+[fixed-label-flip]
+description = "Always label flipping (data poisoning), same malicious clients every round"
+attack-preset = "label_flip_only"
+attack-mode = "weighted_random"
+attack-selection-mode = "sticky"
+
+[fixed-backdoor]
+description = "Always backdoor (data poisoning), same malicious clients every round"
+attack-preset = "backdoor_only"
+attack-mode = "weighted_random"
+attack-selection-mode = "sticky"
+
+[mab-sticky]
+description = "Bandit picks the attack each round, same malicious clients all run"
+attack-mode = "adaptive"
+attack-selection-mode = "sticky"
+
+[mab-churn]
+description = "Bandit picks the attack each round, half the malicious clients replaced every round"
+attack-mode = "adaptive"
+attack-selection-mode = "churn"
+attack-churn-fraction = 0.5
+attack-churn-min-replace = 2
+attack-cooldown-rounds = 2
+
+[mab-random]
+description = "Bandit picks the attack each round, a fresh random malicious set every round"
+attack-mode = "adaptive"
+attack-selection-mode = "per_round_random"
+
+# Stacked (layered) attacks: several components are applied together in the same round.
+# The components are listed explicitly; there is no default list. Update-level components run in the order
+# given. alie and mean_shift REPLACE the whole update, so any update component listed before them is
+# overwritten (round_execution.csv column update_layers_overwritten shows this). label_flip and backdoor
+# poison local training data on the client. The bandit's reward cannot be attributed to single
+# components of a stack, so stacking is only supported with fixed (weighted_random) mode, not "phase".
+[stacked-noise-signflip]
+description = "Stacked: Gaussian noise then sign flip every round (both update-level, both take effect)"
+attack-preset = "custom"
+attack-mode = "weighted_random"
+attack-selection-mode = "sticky"
+attack-layering-mode = "fixed"
+attack-layered-attacks = "gaussian_noise,sign_flip"
+
+[stacked-noise-alie-labelflip]
+description = "Stacked: noise + ALIE + label flip (ALIE replaces the noise effect; label flip acts on data)"
+attack-preset = "custom"
+attack-mode = "weighted_random"
+attack-selection-mode = "sticky"
+attack-layering-mode = "fixed"
+attack-layered-attacks = "gaussian_noise,alie,label_flip"

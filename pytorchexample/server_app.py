@@ -27,14 +27,22 @@ from flwr.serverapp.strategy import (
     MultiKrum,
     QFedAvg,
 )
+from pytorchexample import defense_registry, strategy_params
+from pytorchexample.effective_config import build_effective_config, write_effective_config
+from pytorchexample.trust_config import SHARED_DEFAULTS, resolve_trust_settings
 from pytorchexample.task import (
+    attack_config_limitations,
+    eval_protocol_info,
+    femnist_heldout_fraction,
+    femnist_heldout_source,
     AttackEngine,
     describe_resolution,
     get_task_from_run_config,
     load_attack_config,
     load_centralized_dataset,
     test,
-    test_backdoor,
+    evaluate_backdoor,
+    backdoor_attack_possible,
 )
 
 # Create ServerApp
@@ -51,6 +59,88 @@ def _arrays_all_finite(arrays: ArrayRecord) -> bool:
     except Exception:
         # Best-effort: if we can't check, don't block training.
         return True
+
+
+def _state_has_non_float(arrays: ArrayRecord) -> bool:
+    try:
+        return any(not _is_float_tensor(v) for v in arrays.to_torch_state_dict().values())
+    except Exception:
+        return False
+
+
+def _float_only(arrays: ArrayRecord) -> ArrayRecord:
+    sd = arrays.to_torch_state_dict()
+    return ArrayRecord({k: v for k, v in sd.items() if _is_float_tensor(v)})
+
+
+def _restore_non_float(aggregated: ArrayRecord, reference: ArrayRecord) -> ArrayRecord:
+    """Put the reference model's non-float tensors (e.g. BatchNorm `num_batches_tracked`) back, in the reference key order."""
+    agg = aggregated.to_torch_state_dict()
+    ref = reference.to_torch_state_dict()
+    return ArrayRecord({k: (agg[k] if k in agg else v) for k, v in ref.items()})
+
+
+# Policy for non-floating-point model state (audit H9). Flower's robust strategies apply coordinate-wise medians,
+# trimmed means or pairwise distances to EVERY tensor. For integer BatchNorm counters (`num_batches_tracked`)
+# that either crashes (FedMedian, FedTrimmedAvg, Bulyan: TypeError) or lets a counter dominate Krum distances.
+# So for these strategies only floating-point state is aggregated, and the server keeps its own value of integer
+# buffers. Runs without integer buffers (e.g. simple-cnn) are not affected at all. FedAvg is left unchanged.
+_FLOAT_ONLY_POLICY_STRATEGIES = (FedMedian, FedTrimmedAvg, Bulyan, MultiKrum)
+
+
+class _SelectionRecorder:
+    """Captures what a Krum-family defense REALLY selects during one `aggregate_train` call (audit H3/H4).
+
+    It wraps the defense's own selection function for the duration of the call and records its inputs and outputs, so
+    nothing is reconstructed afterwards. Krum and MultiKrum select once. Bulyan's selection is its first stage
+    (theta clients); its final coordinate-wise trimming does not produce a per-client decision, which is recorded as
+    stage "bulyan_stage1_selection". Defenses that only reweight (FoolsGold, FLRAM, ...) are not wrapped; their
+    per-client weights are in trust_strategy_by_round.csv.
+    """
+
+    def __init__(self, strategy: Any, replies: List[Any]) -> None:
+        self.strategy = strategy
+        self.src_by_content = {id(getattr(r, "content", None)): _src_node_id(r) for r in replies}
+        self.calls: List[Dict[str, Any]] = []
+        self._undo: Any = None
+
+    def _wrap(self, original: Any) -> Any:
+        def wrapped(contents, num_malicious_nodes, num_nodes_to_select):
+            out = original(contents, num_malicious_nodes=num_malicious_nodes, num_nodes_to_select=num_nodes_to_select)
+            self.calls.append({
+                "candidates": [self.src_by_content.get(id(c), -1) for c in contents],
+                "selected": [self.src_by_content.get(id(c), -1) for c in out],
+                "assumed_malicious": int(num_malicious_nodes), "num_to_select": int(num_nodes_to_select),
+            })
+            return out
+        return wrapped
+
+    def __enter__(self) -> "_SelectionRecorder":
+        import flwr.serverapp.strategy.multikrum as mk
+
+        st = self.strategy
+        if isinstance(st, MultiKrum):          # Krum is a MultiKrum subclass
+            orig = mk.select_multikrum
+            mk.select_multikrum = self._wrap(orig)
+            self._undo = lambda: setattr(mk, "select_multikrum", orig)
+        elif isinstance(st, Bulyan):
+            orig_rule = st.selection_rule
+            st.selection_rule = self._wrap(orig_rule)
+            self._undo = lambda: setattr(st, "selection_rule", orig_rule)
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        if self._undo is not None:
+            self._undo()
+
+    def flush(self, engine: Any, server_round: int) -> None:
+        name = "bulyan" if isinstance(self.strategy, Bulyan) else ("krum" if isinstance(self.strategy, Krum) else "multikrum")
+        stage = "bulyan_stage1_selection" if name == "bulyan" else "selection"
+        for c in self.calls:
+            engine.record_defense_decision(
+                server_round=int(server_round), defense=name, stage=stage, candidate_ids=c["candidates"],
+                selected_ids=c["selected"], assumed_malicious_nodes=c["assumed_malicious"],
+                num_to_select_configured=c["num_to_select"])
 
 
 class AttackInjectedStrategyMixin:
@@ -74,7 +164,8 @@ class AttackInjectedStrategyMixin:
                 if not self._trust_csv_path.exists():
                     self._trust_csv_path.write_text(
                         "round,strategy,client_id,trust_score,selected_for_aggregation,"
-                        "update_norm,cosine_to_center,history_score,reputation,num_examples,details_json\n",
+                        "update_norm,cosine_to_center,history_score,reputation,num_examples,details_json,"
+                        "raw_score,processed_weight,effective_weight,warmup_active,excluded,fallback\n",
                         encoding="utf-8",
                     )
         except Exception:
@@ -100,10 +191,20 @@ class AttackInjectedStrategyMixin:
                         f"{float(row.get('history_score', 0.0)):.10g},"
                         f"{float(row.get('reputation', 0.0)):.10g},"
                         f"{int(row.get('num_examples', 0) or 0)},"
-                        f"{json.dumps(details, sort_keys=True).replace(',', ';')}\n"
+                        f"{json.dumps(details, sort_keys=True).replace(',', ';')},"
+                        f"{float(row.get('raw_score', row.get('trust_score', 0.0))):.10g},"
+                        f"{float(row.get('processed_weight', 0.0)):.10g},"
+                        f"{float(row.get('effective_weight', 0.0)):.10g},"
+                        f"{int(1 if row.get('warmup_active') else 0)},"
+                        f"{int(1 if row.get('excluded') else 0)},"
+                        f"{int(1 if row.get('fallback') else 0)}\n"
                     )
-        except Exception:
-            pass
+        except (OSError, ValueError, TypeError) as exc:      # a lost trust log must be visible, not silent
+            eng = getattr(self, "_attack_engine", None)
+            if eng is not None:
+                eng.record_warning(kind="log_write_failed", message=f"trust log could not be written: {exc}", server_round=int(server_round))
+            else:
+                print(f"[Trust] WARNING: trust log round {server_round} could not be written: {exc}")
 
     def configure_train(self, server_round: int, arrays: ArrayRecord, config: ConfigRecord, grid: Grid):
         engine = getattr(self, "_attack_engine", None)
@@ -204,9 +305,11 @@ class AttackInjectedStrategyMixin:
                             client_id=cid,
                             config=cfg_rec,
                         )
-                    except Exception:
-                        # Best-effort only; never block training.
-                        pass
+                    except Exception as exc:
+                        # Training continues, but a client that did not get its attack settings must not go unnoticed:
+                        # the run's attack accounting would otherwise be wrong without any trace.
+                        engine.record_warning(kind="client_attack_config_not_delivered",
+                                              message=f"client {cid}: {exc!r}", server_round=int(server_round))
         return messages
 
     def configure_evaluate(self, server_round: int, arrays: ArrayRecord, config: ConfigRecord, grid: Grid):
@@ -294,8 +397,8 @@ class AttackInjectedStrategyMixin:
                                 server_round=int(server_round),
                                 malicious_client_metrics=malicious_metrics,
                             )
-            except Exception:
-                pass
+            except Exception as exc:  # visible, but must not stop training
+                engine.record_warning(kind="observe_client_evaluate_failed", message=repr(exc), server_round=int(server_round))
 
         return result
 
@@ -319,28 +422,36 @@ class AttackInjectedStrategyMixin:
                 replies=replies_list,
             )
 
-            try:
-                kept_ids: list[int] = []
-                for r in replies_list:
-                    src = getattr(getattr(r, "metadata", None), "src_node_id", None)
-                    if src is None:
-                        continue
-                    try:
-                        kept_ids.append(int(src))
-                    except Exception:
-                        continue
-                mode = str(engine.run_config.get("defense-filter-mode", engine.run_config.get("defense_filter_mode", "none")) or "none")
-                engine.log_defense_filter_round(
-                    server_round=int(server_round),
-                    mode=mode,
-                    num_before=int(len(replies_list)),
-                    kept_client_ids=kept_ids,
-                    rejected_client_ids=[],
-                )
-            except Exception:
-                pass
 
-        aggregated_arrays, aggregated_metrics = super().aggregate_train(server_round, replies_list)
+        recorder = _SelectionRecorder(self, replies_list)
+        reference = getattr(self, "_last_finite_global_arrays", None)
+        float_only = False
+        originals: list[tuple[Any, Any]] = []
+        if isinstance(self, _FLOAT_ONLY_POLICY_STRATEGIES) and reference is not None and _state_has_non_float(reference):
+            float_only = True
+            for r in replies_list:
+                try:
+                    originals.append((r, r.content["arrays"]))
+                    r.content["arrays"] = _float_only(r.content["arrays"])
+                except Exception:       # a reply without arrays is an error reply: flwr handles it
+                    originals = [o for o in originals if o[0] is not r]
+        try:
+            with recorder:
+                aggregated_arrays, aggregated_metrics = super().aggregate_train(server_round, replies_list)
+        finally:
+            for r, arr in originals:
+                r.content["arrays"] = arr
+        if float_only and aggregated_arrays is not None:
+            aggregated_arrays = _restore_non_float(aggregated_arrays, reference)
+        if engine is not None and recorder.calls:
+            try:
+                recorder.flush(engine, int(server_round))
+            except Exception as exc:     # telemetry must not stop training, but must not vanish either
+                engine.record_warning(kind="defense_decision_logging_failed", message=repr(exc), server_round=int(server_round))
+        if engine is not None and aggregated_arrays is None:
+            engine.record_warning(kind="aggregation_returned_no_model",
+                                  message="the defense produced no aggregate this round (for example Bulyan with too few replies); the global model is unchanged",
+                                  server_round=int(server_round))
 
         # If the aggregated global model becomes non-finite, training metrics can
         # collapse into constant accuracy (~class-0 fraction on MNIST) and NaN loss.
@@ -352,6 +463,10 @@ class AttackInjectedStrategyMixin:
                 "reverting to last finite global model.",
                 flush=True,
             )
+            if engine is not None:
+                engine.record_warning(kind="non_finite_global_update_rolled_back",
+                                      message="aggregate contained NaN/Inf; reverted to the last finite global model",
+                                      server_round=int(server_round))
             if aggregated_metrics is None:
                 aggregated_metrics = MetricRecord({})
             try:
@@ -419,10 +534,18 @@ class AttackBulyan(AttackInjectedStrategyMixin, Bulyan):
 # ---------------------------------------------------------------------------
 # FLTrust (Cao et al., 2021) — trust-score robust aggregation
 # ---------------------------------------------------------------------------
-# The server maintains a small clean "root" dataset.  Each round it trains a
-# local copy of the global model on the root data to obtain a server update.
-# Client updates are scored by cosine similarity to the server update (ReLU-
-# clipped), normalised to the server update norm, then trust-weighted averaged.
+# Two variants, selected with `fltrust-variant` and recorded in the trust log (strategy column) and effective config:
+#
+#   "framework" (default, the variant every earlier run of this repo used; NOT the paper's algorithm):
+#       trust score = ReLU(cosine(client update, server root update)); the weight goes through the shared trust layer
+#       (strength/floor/warmup), is multiplied by the client's num_examples, normalised, and the client MODELS are
+#       averaged. Client updates are NOT rescaled to the server update's norm, and the server update is not applied.
+#   "faithful" (opt-in, Cao et al. 2021, Algorithm 1):
+#       g = sum_i TS_i * (||g0|| / ||g_i||) * g_i / sum_i TS_i,   new_model = model + global_lr * g
+#       (global_lr = 1.0 here; g0 = server update from the root data). num_examples, floor and warmup are NOT used,
+#       so the trust-* settings have no effect. If every TS is 0 the global model is left unchanged.
+#       Only floating-point state is updated; integer buffers (BatchNorm counters) keep the server value.
+# The root set is a stratified subsample of the dataset's train data (see `fltrust-root-size`).
 
 class FLTrustStrategy(FedAvg):
     """FLTrust aggregation built on top of FedAvg's client selection logic."""
@@ -434,12 +557,17 @@ class FLTrustStrategy(FedAvg):
         device,
         server_lr: float = 0.1,
         server_epochs: int = 1,
-        trust_strength: float = 0.15,
-        min_weight: float = 0.75,
-        warmup_rounds: int = 5,
+        trust_strength: float = SHARED_DEFAULTS["strength"],
+        min_weight: float = SHARED_DEFAULTS["min_weight"],
+        warmup_rounds: int = int(SHARED_DEFAULTS["warmup_rounds"]),
+        variant: str = "framework",
         **kwargs,
     ):
         super().__init__(**kwargs)
+        variant = str(variant or "framework").strip().lower()
+        if variant not in {"framework", "faithful"}:
+            raise ValueError(f"fltrust-variant must be 'framework' or 'faithful', got {variant!r}")
+        self._fltrust_variant = variant
         self._fltrust_root_loader = root_dataloader
         self._fltrust_model_factory = model_factory
         self._fltrust_device = device
@@ -523,36 +651,22 @@ class FLTrustStrategy(FedAvg):
         if not client_flats:
             return super().aggregate_train(server_round, replies_list)
 
+        if self._fltrust_variant == "faithful":
+            return self._aggregate_faithful(server_round, global_sd, param_keys, srv_flat, srv_norm,
+                                            client_flats, client_ids, trust_scores, trust_rows, total_ts)
+
         raw_weights = {
             int(cid): float(max(0.0, min(1.0, ts)))
             for cid, ts in zip(client_ids, trust_scores)
         }
-        effective_weights = _effective_trust_weights(
-            raw_weights=raw_weights,
-            client_ids=client_ids,
-            server_round=int(server_round),
-            trust_strength=self._trust_strength,
-            min_weight=self._trust_min_weight,
-            warmup_rounds=self._trust_warmup_rounds,
+        # Default framework mode: aggregate ordinary client deltas with a FedAvg-compatible trust
+        # multiplier (strength 1 / floor 0 = hard trust weighting). Telemetry comes from this aggregation.
+        arrays, effective_weights, _report = _finish_trust_round(
+            self, server_round=int(server_round), name="fltrust", rows=trust_rows, raw_weights=raw_weights,
+            client_ids=client_ids, replies_list=replies_list, global_state=global_sd,
         )
-        for row in trust_rows:
-            cid = int(row.get("client_id", -1))
-            eff = float(effective_weights.get(cid, 0.0))
-            row["selected_for_aggregation"] = bool(eff > 0.0)
-            row["reputation"] = eff
-            try:
-                row["details"]["effective_weight"] = eff
-            except Exception:
-                pass
-
-        # Default framework mode: aggregate ordinary client deltas with a
-        # FedAvg-compatible soft trust multiplier. Setting strength=1 and
-        # min_weight=0 gives hard trust weighting.
-        arrays = _aggregate_state_from_weights(
-            replies=replies_list,
-            global_state=global_sd,
-            weights_by_client=effective_weights,
-        )
+        for row in trust_rows:   # legacy column: for FLTrust "reputation" has always been the processed weight
+            row["reputation"] = float(row.get("processed_weight", 0.0))
         if arrays is None:
             return super().aggregate_train(server_round, replies_list)
 
@@ -562,10 +676,54 @@ class FLTrustStrategy(FedAvg):
             "fltrust_zero_trust_count": float(sum(1 for t in trust_scores if t < 1e-10)),
             "fltrust_selected_count": float(selected_count),
         })
-        if hasattr(self, "_log_trust_round"):
-            self._log_trust_round(server_round=int(server_round), strategy="fltrust", rows=trust_rows)
         return arrays, agg_metrics
 
+    def _aggregate_faithful(self, server_round, global_sd, param_keys, srv_flat, srv_norm,
+                            client_flats, client_ids, trust_scores, trust_rows, total_ts):
+        """Cao et al. 2021, Algorithm 1 (see the header comment). Telemetry rows are logged from this same computation."""
+        if total_ts <= 1e-12:
+            agg_flat = torch.zeros_like(srv_flat)       # nobody is trusted: keep the global model
+            shares = {cid: 0.0 for cid in client_ids}
+        else:
+            agg_flat = torch.zeros_like(srv_flat)
+            for flat, ts in zip(client_flats, trust_scores):
+                n = torch.norm(flat).item()
+                if ts > 0.0 and n >= 1e-10:
+                    agg_flat += (ts / total_ts) * (srv_norm / n) * flat
+            shares = {cid: ts / total_ts for cid, ts in zip(client_ids, trust_scores)}
+        new_state: Dict[str, torch.Tensor] = {}
+        offset = 0
+        for k in param_keys:
+            ref = global_sd[k]
+            n_el = ref.numel()
+            if torch.is_floating_point(ref):
+                step = agg_flat[offset:offset + n_el].view_as(ref).to(ref.dtype)
+                new_state[k] = ref.cpu() + step
+            else:
+                new_state[k] = ref.cpu().clone()          # integer buffers keep the server value
+            offset += n_el
+        for row in trust_rows:
+            cid = int(row["client_id"])
+            row["selected_for_aggregation"] = shares.get(cid, 0.0) > 0.0
+            row["raw_score"] = float(row["trust_score"])
+            row["processed_weight"] = float(row["trust_score"])
+            row["effective_weight"] = float(shares.get(cid, 0.0))
+            row["warmup_active"] = False
+            row["excluded"] = shares.get(cid, 0.0) <= 0.0
+            row["fallback"] = False
+            row["reputation"] = float(row["trust_score"])
+            row.setdefault("details", {})["variant"] = "faithful"
+        if hasattr(self, "_log_trust_round"):
+            self._log_trust_round(server_round=int(server_round), strategy="fltrust-faithful", rows=trust_rows)
+        _engine = getattr(self, "_attack_engine", None)
+        if _engine is not None:
+            _engine.record_weight_share(server_round=int(server_round), defense="fltrust-faithful", weights_by_client=shares)
+        agg_metrics = MetricRecord({
+            "fltrust_avg_trust": float(total_ts / len(trust_scores)),
+            "fltrust_zero_trust_count": float(sum(1 for t in trust_scores if t < 1e-10)),
+            "fltrust_selected_count": float(sum(1 for s in shares.values() if s > 0.0)),
+        })
+        return ArrayRecord(new_state), agg_metrics
 
 class AttackFLTrust(AttackInjectedStrategyMixin, FLTrustStrategy):
     pass
@@ -664,8 +822,12 @@ def _aggregate_state_from_weights(
     replies: List[Any],
     global_state: Dict[str, torch.Tensor],
     weights_by_client: Dict[int, float],
+    report: Optional[Dict[str, Any]] = None,
 ) -> Optional[ArrayRecord]:
+    """Weighted average of client deltas. If `report` is given it receives the REALISED per-client share
+    (processed weight x examples, normalised) of the clients that were actually consumed, and `fallback`."""
     weighted_total = 0.0
+    used: Dict[int, float] = {}
     agg: Dict[str, torch.Tensor] = {}
     initialized = False
 
@@ -698,7 +860,11 @@ def _aggregate_state_from_weights(
                 continue
             agg[k] += d * float(weight)
         weighted_total += float(weight)
+        used[int(cid)] = used.get(int(cid), 0.0) + float(weight)
 
+    if report is not None:
+        report["fallback"] = bool(weighted_total <= 0.0 or not initialized)
+        report["shares"] = {c: w / weighted_total for c, w in used.items()} if weighted_total > 0.0 else {}
     if weighted_total <= 0.0 or not initialized:
         return None
 
@@ -711,6 +877,43 @@ def _aggregate_state_from_weights(
     return ArrayRecord(out)
 
 
+def _trust_breakdown(
+    *,
+    raw_weights: Dict[int, float],
+    client_ids: List[int],
+    server_round: int,
+    trust_strength: float,
+    min_weight: float,
+    warmup_rounds: int,
+) -> Dict[int, Dict[str, Any]]:
+    """Per-client trust processing, step by step (the single implementation).
+
+    1. raw       the defense's own score, clipped to [0, 1]
+    2. blended   (1 - strength) + strength * raw      (strength 0 = plain average weight, 1 = raw score)
+    3. processed blended, floored at `min_weight` unless it is exactly 0, clipped to [0, 1]
+    During warmup (round <= warmup_rounds) processed is 1.0 for everyone (the defense is off).
+    The final aggregation weight additionally multiplies by the client's example count and is
+    normalised across clients; that happens in `_aggregate_state_from_weights`.
+    """
+
+    ids = [int(x) for x in client_ids]
+    strength = float(max(0.0, min(1.0, trust_strength)))
+    floor = float(max(0.0, min(1.0, min_weight)))
+    warm = int(server_round) <= int(max(0, warmup_rounds))
+    out: Dict[int, Dict[str, Any]] = {}
+    for cid in ids:
+        raw = raw_weights.get(int(cid), 0.0)
+        raw = 0.0 if not math.isfinite(float(raw)) else float(max(0.0, min(1.0, raw)))   # NaN/inf score = no trust
+        blended = (1.0 - strength) + strength * raw
+        if warm:
+            processed = 1.0
+        else:
+            processed = max(floor, blended) if blended > 0.0 else 0.0
+            processed = float(max(0.0, min(1.0, processed)))
+        out[int(cid)] = {"raw": raw, "blended": float(blended), "processed": float(processed), "warmup_active": warm}
+    return out
+
+
 def _effective_trust_weights(
     *,
     raw_weights: Dict[int, float],
@@ -720,27 +923,70 @@ def _effective_trust_weights(
     min_weight: float,
     warmup_rounds: int,
 ) -> Dict[int, float]:
-    """Blend trust scores with FedAvg-compatible weights.
+    """Processed trust weight per client (see `_trust_breakdown` for the exact order of operations)."""
 
-    trust_strength=0.0 is pure FedAvg, trust_strength=1.0 is full trust
-    weighting. min_weight prevents benign clients from being hard-dropped by
-    noisy trust estimates unless explicitly set to 0.
+    bd = _trust_breakdown(raw_weights=raw_weights, client_ids=client_ids, server_round=server_round,
+                          trust_strength=trust_strength, min_weight=min_weight, warmup_rounds=warmup_rounds)
+    return {cid: float(v["processed"]) for cid, v in bd.items()}
+
+
+def _finish_trust_round(
+    strategy: Any,
+    *,
+    server_round: int,
+    name: str,
+    rows: List[Dict[str, Any]],
+    raw_weights: Dict[int, float],
+    client_ids: List[int],
+    replies_list: List[Any],
+    global_state: Dict[str, torch.Tensor],
+    processed: Optional[Dict[int, float]] = None,
+) -> Tuple[Optional[ArrayRecord], Dict[int, float], Dict[str, Any]]:
+    """Process trust, aggregate, and log trust telemetry taken from that real aggregation.
+
+    `processed` (plugin defenses) supplies final per-client weights directly and skips the shared blend/floor/warmup.
+
+    Returns (arrays or None when the caller must fall back to FedAvg, processed weights, report).
+    Rows are logged in every case, including the fallback case, with `fallback=1`.
     """
 
-    ids = [int(x) for x in client_ids]
-    if int(server_round) <= int(max(0, warmup_rounds)):
-        return {cid: 1.0 for cid in ids}
-
-    strength = float(max(0.0, min(1.0, trust_strength)))
-    floor = float(max(0.0, min(1.0, min_weight)))
-    out: Dict[int, float] = {}
-    for cid in ids:
-        raw = float(max(0.0, min(1.0, raw_weights.get(int(cid), 0.0))))
-        effective = (1.0 - strength) + strength * raw
-        if effective > 0.0:
-            effective = max(floor, effective)
-        out[int(cid)] = float(max(0.0, min(1.0, effective)))
-    return out
+    if processed is None:
+        bd = _trust_breakdown(raw_weights=raw_weights, client_ids=client_ids, server_round=server_round,
+                              trust_strength=strategy._trust_strength, min_weight=strategy._trust_min_weight,
+                              warmup_rounds=strategy._trust_warmup_rounds)
+    else:
+        bd = {int(c): {"raw": float(raw_weights.get(int(c), 0.0)), "blended": float(processed[int(c)]),
+                       "processed": float(processed[int(c)]), "warmup_active": False} for c in client_ids}
+    weights = {cid: float(v["processed"]) for cid, v in bd.items()}
+    report: Dict[str, Any] = {}
+    arrays = _aggregate_state_from_weights(replies=replies_list, global_state=global_state,
+                                           weights_by_client=weights, report=report)
+    fallback = arrays is None
+    if fallback:
+        # The caller will run plain FedAvg over every reply: shares are the example-count shares.
+        ex = {_src_node_id(r): float(max(1, _num_examples(r))) for r in replies_list}
+        tot = sum(ex.values()) or 1.0
+        report["shares"] = {cid: n / tot for cid, n in ex.items()}
+    shares = report.get("shares", {})
+    for row in rows:
+        cid = int(row["client_id"])
+        b = bd.get(cid, {})
+        share = float(shares.get(cid, 0.0))
+        row["selected_for_aggregation"] = share > 0.0
+        row["raw_score"] = float(b.get("raw", 0.0))
+        row["processed_weight"] = float(b.get("processed", 0.0))
+        row["effective_weight"] = share
+        row["warmup_active"] = bool(b.get("warmup_active", False))
+        row["excluded"] = share <= 0.0
+        row["fallback"] = bool(fallback)
+        row.setdefault("details", {})["effective_weight"] = float(b.get("processed", 0.0))
+    if hasattr(strategy, "_log_trust_round"):
+        strategy._log_trust_round(server_round=int(server_round), strategy=name, rows=rows)
+    _engine = getattr(strategy, "_attack_engine", None)
+    if _engine is not None and not fallback:
+        _engine.record_weight_share(server_round=int(server_round), defense=name,
+                                    weights_by_client={int(c): float(s) for c, s in shares.items()})
+    return arrays, weights, report
 
 
 def _collect_update_records(
@@ -812,9 +1058,9 @@ class FoolsGoldStrategy(FedAvg):
         self,
         *,
         epsilon: float = 1e-6,
-        trust_strength: float = 0.15,
-        min_weight: float = 0.75,
-        warmup_rounds: int = 5,
+        trust_strength: float = SHARED_DEFAULTS["strength"],
+        min_weight: float = SHARED_DEFAULTS["min_weight"],
+        warmup_rounds: int = int(SHARED_DEFAULTS["warmup_rounds"]),
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
@@ -851,23 +1097,6 @@ class FoolsGoldStrategy(FedAvg):
         mx = max(raw.values()) if raw else 0.0
         raw_weights = {cid: (raw[cid] / mx if mx > self._fg_epsilon else 1.0) for cid in ids}
         raw_weights = {cid: float(max(0.0, min(1.0, w))) for cid, w in raw_weights.items()}
-        weights = _effective_trust_weights(
-            raw_weights=raw_weights,
-            client_ids=ids,
-            server_round=int(server_round),
-            trust_strength=self._trust_strength,
-            min_weight=self._trust_min_weight,
-            warmup_rounds=self._trust_warmup_rounds,
-        )
-
-        arrays = _aggregate_state_from_weights(
-            replies=replies_list,
-            global_state=global_state,
-            weights_by_client=weights,
-        )
-        if arrays is None:
-            return super().aggregate_train(server_round, replies_list)
-
         rows: List[Dict[str, Any]] = []
         for rec in records:
             cid = int(rec["client_id"])
@@ -875,23 +1104,27 @@ class FoolsGoldStrategy(FedAvg):
                 {
                     "client_id": cid,
                     "trust_score": float(raw_weights.get(cid, 0.0)),
-                    "selected_for_aggregation": float(weights.get(cid, 0.0)) > 0.0,
                     "update_norm": float(rec["norm"]),
                     "cosine_to_center": 0.0,
                     "history_score": float(max_sims.get(cid, 0.0)),
-                    "reputation": float(weights.get(cid, 0.0)),
+                    "reputation": float(raw_weights.get(cid, 0.0)),
                     "num_examples": int(rec["num_examples"]),
                     "details": {
                         "max_history_cosine": float(max_sims.get(cid, 0.0)),
-                        "effective_weight": float(weights.get(cid, 0.0)),
                         "trust_strength": float(self._trust_strength),
                         "min_weight": float(self._trust_min_weight),
                         "warmup_rounds": int(self._trust_warmup_rounds),
                     },
                 }
             )
-        if hasattr(self, "_log_trust_round"):
-            self._log_trust_round(server_round=int(server_round), strategy="foolsgold", rows=rows)
+        arrays, weights, _report = _finish_trust_round(
+            self, server_round=int(server_round), name="foolsgold", rows=rows, raw_weights=raw_weights,
+            client_ids=ids, replies_list=replies_list, global_state=global_state,
+        )
+        for row in rows:   # legacy column: for FoolsGold "reputation" has always been the processed weight
+            row["reputation"] = float(row.get("processed_weight", 0.0))
+        if arrays is None:
+            return super().aggregate_train(server_round, replies_list)
 
         metrics = _metric_record_from_trust(
             strategy="foolsgold",
@@ -914,9 +1147,9 @@ class FLRAMStrategy(FedAvg):
         self,
         *,
         min_score: float = 0.05,
-        trust_strength: float = 0.15,
-        min_weight: float = 0.75,
-        warmup_rounds: int = 5,
+        trust_strength: float = SHARED_DEFAULTS["strength"],
+        min_weight: float = SHARED_DEFAULTS["min_weight"],
+        warmup_rounds: int = int(SHARED_DEFAULTS["warmup_rounds"]),
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
@@ -982,30 +1215,15 @@ class FLRAMStrategy(FedAvg):
                 }
             )
 
-        weights = _effective_trust_weights(
-            raw_weights=raw_weights,
-            client_ids=[int(r["client_id"]) for r in records],
-            server_round=int(server_round),
-            trust_strength=self._trust_strength,
-            min_weight=self._trust_min_weight,
-            warmup_rounds=self._trust_warmup_rounds,
+        arrays, weights, _report = _finish_trust_round(
+            self, server_round=int(server_round), name="flram", rows=rows, raw_weights=raw_weights,
+            client_ids=[int(r["client_id"]) for r in records], replies_list=replies_list, global_state=global_state,
         )
-        for row in rows:
-            cid = int(row["client_id"])
-            row["selected_for_aggregation"] = float(weights.get(cid, 0.0)) > 0.0
-            row["reputation"] = float(weights.get(cid, 0.0))
-            row.setdefault("details", {})["effective_weight"] = float(weights.get(cid, 0.0))
-
-        arrays = _aggregate_state_from_weights(
-            replies=replies_list,
-            global_state=global_state,
-            weights_by_client=weights,
-        )
+        for row in rows:  # kept for backward compatibility: for FLRAM "reputation" has always been the processed weight
+            row["reputation"] = float(row.get("processed_weight", 0.0))
         if arrays is None:
             return super().aggregate_train(server_round, replies_list)
 
-        if hasattr(self, "_log_trust_round"):
-            self._log_trust_round(server_round=int(server_round), strategy="flram", rows=rows)
         metrics = _metric_record_from_trust(
             strategy="flram",
             trust_scores=[float(raw_weights.get(int(r["client_id"]), 0.0)) for r in records],
@@ -1030,9 +1248,9 @@ class MABRFLStrategy(FedAvg):
         reputation_decay: float = 0.8,
         current_weight: float = 0.5,
         min_score: float = 0.05,
-        trust_strength: float = 0.15,
-        min_weight: float = 0.75,
-        warmup_rounds: int = 5,
+        trust_strength: float = SHARED_DEFAULTS["strength"],
+        min_weight: float = SHARED_DEFAULTS["min_weight"],
+        warmup_rounds: int = int(SHARED_DEFAULTS["warmup_rounds"]),
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
@@ -1102,29 +1320,13 @@ class MABRFLStrategy(FedAvg):
                 }
             )
 
-        weights = _effective_trust_weights(
-            raw_weights=raw_weights,
-            client_ids=[int(r["client_id"]) for r in records],
-            server_round=int(server_round),
-            trust_strength=self._trust_strength,
-            min_weight=self._trust_min_weight,
-            warmup_rounds=self._trust_warmup_rounds,
-        )
-        for row in rows:
-            cid = int(row["client_id"])
-            row["selected_for_aggregation"] = float(weights.get(cid, 0.0)) > 0.0
-            row["details"]["effective_weight"] = float(weights.get(cid, 0.0))
-
-        arrays = _aggregate_state_from_weights(
-            replies=replies_list,
-            global_state=global_state,
-            weights_by_client=weights,
+        arrays, weights, _report = _finish_trust_round(
+            self, server_round=int(server_round), name="mab-rfl", rows=rows, raw_weights=raw_weights,
+            client_ids=[int(r["client_id"]) for r in records], replies_list=replies_list, global_state=global_state,
         )
         if arrays is None:
             return super().aggregate_train(server_round, replies_list)
 
-        if hasattr(self, "_log_trust_round"):
-            self._log_trust_round(server_round=int(server_round), strategy="mab-rfl", rows=rows)
         metrics = _metric_record_from_trust(
             strategy="mab_rfl",
             trust_scores=[float(raw_weights.get(int(r["client_id"]), 0.0)) for r in records],
@@ -1146,12 +1348,223 @@ class AttackMABRFL(AttackInjectedStrategyMixin, MABRFLStrategy):
     pass
 
 
+def _identity_handshake(grid: Grid, engine: Any, timeout: float = 120.0) -> None:
+    """Ask every node for its partition id and give the mapping to the attack engine (audit H8).
+
+    A failed or incomplete handshake is never silent: it is printed and written to runtime_warnings.csv, and the
+    run falls back to the legacy behaviour (node ids as identities, not reproducible across runs).
+    """
+    from flwr.app import Message
+    from flwr.common import MessageType
+
+    node_ids = [int(n) for n in grid.get_node_ids()]
+    msgs = [Message(content=RecordDict({"config": ConfigRecord({"probe": 1})}), dst_node_id=n,
+                    message_type=MessageType.QUERY) for n in node_ids]
+    mapping: Dict[int, int] = {}
+    try:
+        for reply in grid.send_and_receive(msgs, timeout=timeout):
+            if reply.has_error():
+                continue
+            mapping[int(reply.metadata.src_node_id)] = int(reply.content["identity"]["partition-id"])
+    except Exception as exc:
+        engine.record_warning(kind="identity_handshake_failed", message=repr(exc))
+        return
+    parts = list(mapping.values())
+    if len(mapping) != len(node_ids) or len(set(parts)) != len(parts):
+        engine.record_warning(kind="identity_handshake_incomplete",
+                              message=f"{len(mapping)} of {len(node_ids)} nodes answered, {len(set(parts))} distinct partitions; "
+                                      "falling back to node ids (not reproducible across runs)")
+        return
+    engine.set_node_partition_map(mapping)
+    print(f"[Identity] mapped {len(mapping)} nodes to partition ids 0..{max(parts)}")
+
+
+def build_strategy(strategy_name, run_config, common_kwargs, *, num_malicious_nodes, num_nodes_to_select, spec, lr, model_factory):
+    """Construct the (attack-capable) aggregation strategy named `strategy_name`.
+
+    Settings each strategy reads, their defaults and ranges are listed in `strategy_params.py`; an unknown name is an error.
+    """
+    name = strategy_params.canonical(strategy_name)
+    problems = strategy_params.validate_run_config(strategy_name, run_config)
+    if problems:
+        raise ValueError("Invalid defense settings: " + "; ".join(problems))
+
+    def _param(key):
+        p = next(q for q in strategy_params.spec_for(strategy_name).params if q.key == key)
+        v = run_config.get(key, p.default)
+        return p.default if (p.sentinel is not None and v == p.sentinel) else float(v)
+
+    if name == "fedavg":
+        strategy = AttackFedAvg(**common_kwargs)
+    elif name == "fedavgm":
+        strategy = AttackFedAvgM(**common_kwargs)
+    elif name == "fedprox":
+        proximal_mu: float = float(run_config.get("proximal-mu", -1.0))
+        if proximal_mu <= 0.0:
+            raise ValueError("strategy 'fedprox' needs proximal-mu > 0 (for example 0.01); with mu = 0 it is plain FedAvg. "
+                             "Set it with --run-config 'proximal-mu=0.01' or in [advanced.run_config].")
+        strategy = AttackFedProx(proximal_mu=proximal_mu, **common_kwargs)
+    elif name == "qfedavg":
+        q_param: float = _param("q-param")
+        strategy = AttackQFedAvg(client_learning_rate=float(lr), q=q_param, **common_kwargs)
+    elif name == "fedadagrad":
+        eta: float = _param("eta")
+        eta_l: float = _param("eta-l")
+        tau: float = _param("tau")
+        strategy = AttackFedAdagrad(eta=eta, eta_l=eta_l, tau=tau, **common_kwargs)
+    elif name == "fedadam":
+        eta: float = _param("eta")
+        eta_l: float = _param("eta-l")
+        tau: float = _param("tau")
+        beta_1: float = _param("beta-1")
+        beta_2: float = _param("beta-2")
+        strategy = AttackFedAdam(
+            eta=eta,
+            eta_l=eta_l,
+            tau=tau,
+            beta_1=beta_1,
+            beta_2=beta_2,
+            **common_kwargs,
+        )
+    elif name == "fedyogi":
+        eta: float = _param("eta")
+        eta_l: float = _param("eta-l")
+        tau: float = _param("tau")
+        beta_1: float = _param("beta-1")
+        beta_2: float = _param("beta-2")
+        strategy = AttackFedYogi(
+            eta=eta,
+            eta_l=eta_l,
+            tau=tau,
+            beta_1=beta_1,
+            beta_2=beta_2,
+            **common_kwargs,
+        )
+    elif name == "fedmedian":
+        strategy = AttackFedMedian(**common_kwargs)
+    elif name == "fedtrimmedavg":
+        beta: float = _param("trimmed-beta")
+        strategy = AttackFedTrimmedAvg(beta=beta, **common_kwargs)
+    elif name == "krum":
+        strategy = AttackKrum(num_malicious_nodes=num_malicious_nodes, **common_kwargs)
+    elif name == "multikrum":
+        strategy = AttackMultiKrum(
+            num_malicious_nodes=num_malicious_nodes,
+            num_nodes_to_select=num_nodes_to_select,
+            **common_kwargs,
+        )
+    elif name == "bulyan":
+        strategy = AttackBulyan(num_malicious_nodes=num_malicious_nodes, **common_kwargs)
+    elif name == "foolsgold":
+        _trust = resolve_trust_settings(run_config, strategy_name)
+        trust_strength, trust_min_weight, trust_warmup_rounds = _trust.strength, _trust.min_weight, _trust.warmup_rounds
+        strategy = AttackFoolsGold(
+            trust_strength=trust_strength,
+            min_weight=trust_min_weight,
+            warmup_rounds=trust_warmup_rounds,
+            **common_kwargs,
+        )
+    elif name == "flram":
+        flram_min_score: float = _param("flram-min-score")
+        _trust = resolve_trust_settings(run_config, strategy_name)
+        trust_strength, trust_min_weight, trust_warmup_rounds = _trust.strength, _trust.min_weight, _trust.warmup_rounds
+        strategy = AttackFLRAM(
+            min_score=flram_min_score,
+            trust_strength=trust_strength,
+            min_weight=trust_min_weight,
+            warmup_rounds=trust_warmup_rounds,
+            **common_kwargs,
+        )
+    elif name == "mab-rfl":
+        mab_decay: float = _param("mab-rfl-reputation-decay")
+        mab_current: float = _param("mab-rfl-current-weight")
+        mab_min_score: float = _param("mab-rfl-min-score")
+        _trust = resolve_trust_settings(run_config, strategy_name)
+        trust_strength, trust_min_weight, trust_warmup_rounds = _trust.strength, _trust.min_weight, _trust.warmup_rounds
+        strategy = AttackMABRFL(
+            reputation_decay=mab_decay,
+            current_weight=mab_current,
+            min_score=mab_min_score,
+            trust_strength=trust_strength,
+            min_weight=trust_min_weight,
+            warmup_rounds=trust_warmup_rounds,
+            **common_kwargs,
+        )
+    elif name == "fltrust":
+        _nc = spec.num_classes or 10
+        # Auto-compute root size: ~30 samples per class, min 500 (for class coverage)
+        _raw_root = int(run_config.get("fltrust-root-size", 0) or 0)
+        fltrust_root_size = _raw_root if _raw_root > 0 else max(500, _nc * 30)
+        # Server epochs: 1 by default (paper-faithful). Override with fltrust-server-epochs.
+        fltrust_epochs = int(run_config.get("fltrust-server-epochs", 0) or 0) or 1
+        fltrust_batch_size: int = int(_param("fltrust-root-batch-size"))
+        fltrust_lr: float = float(run_config.get("fltrust-server-lr", lr) or lr)
+        _trust = resolve_trust_settings(run_config, strategy_name)
+        trust_strength, trust_min_weight, trust_warmup_rounds = _trust.strength, _trust.min_weight, _trust.warmup_rounds
+        print(f"[FLTrust] auto-config: num_classes={_nc}, root_size={fltrust_root_size}, "
+              f"server_epochs={fltrust_epochs}, batch_size={fltrust_batch_size}, lr={fltrust_lr}, "
+              f"trust_strength={trust_strength}, min_weight={trust_min_weight}, "
+              f"warmup_rounds={trust_warmup_rounds}")
+        _rc = dict(run_config)
+        _root_loader = load_centralized_dataset(
+            dataset=spec.dataset,
+            dataset_subset=str(_rc.get("dataset-subset", "")),
+            dataset_modality=str(_rc.get("dataset-modality", "auto")),
+            train_split=str(_rc.get("dataset-train-split", "train")),
+            eval_split=str(_rc.get("dataset-train-split", "train")),  # root = train split
+            image_key=str(_rc.get("image-key", "")),
+            text_key=str(_rc.get("text-key", "")),
+            audio_key=str(_rc.get("audio-key", "")),
+            label_key=str(_rc.get("label-key", "")),
+            num_classes=int(_rc.get("num-classes", 0) or 0),
+            hf_trust_remote_code=bool(_rc.get("hf-trust-remote-code", False)),
+            batch_size=fltrust_batch_size,
+            max_eval_examples=fltrust_root_size,
+            heldout_writer_fraction=femnist_heldout_fraction(_rc),
+            heldout_side="pool",     # the root set must come from writers the clients train on, never the evaluation writers
+        )
+        _device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
+        strategy = AttackFLTrust(
+            root_dataloader=_root_loader,
+            model_factory=model_factory,
+            device=_device,
+            server_lr=fltrust_lr,
+            server_epochs=fltrust_epochs,
+            trust_strength=trust_strength,
+            min_weight=trust_min_weight,
+            warmup_rounds=trust_warmup_rounds,
+            variant=str(run_config.get("fltrust-variant", "framework")),
+            **common_kwargs,
+        )
+    elif name is None and defense_registry.is_custom(strategy_name):
+        # Plugin from defenses/: wrap it so attacks are injected exactly as for the built-in defenses.
+        _plugin_cls = defense_registry.get_defense(strategy_name)
+        _wrapped = type("Attack" + _plugin_cls.__name__, (AttackInjectedStrategyMixin, _plugin_cls), {})
+        strategy = defense_registry.build_defense(
+            strategy_name, dict(run_config), common_kwargs,
+            {"num_malicious_nodes": num_malicious_nodes, "num_nodes_to_select": num_nodes_to_select,
+             "num_classes": spec.num_classes},
+            cls=_wrapped,
+        )
+        print(f"[Strategy] custom defense from defenses/: {strategy_name} ({_plugin_cls.__name__})")
+    else:
+        raise ValueError(
+            f"Unknown strategy {strategy_name!r}. Built-in: {', '.join(sorted(strategy_params.SPECS))} "
+            f"(aliases: {', '.join(sorted(a for a in strategy_params._ALIASES if a not in strategy_params.SPECS))}), "
+            f"plus anything registered from defenses/. It used to fall back to FedAvg silently, which hid typos."
+        )
+    return strategy
+
+
 @app.main()
 def main(grid: Grid, context: Context) -> None:
     """Main entry point for the ServerApp."""
 
     # Read run config
     strategy_name = str(context.run_config.get("strategy", "fedavg")).strip().lower()
+    _plugin_errors = defense_registry.load_plugins()
+    if _plugin_errors and strategy_name not in defense_registry.BUILTIN_NAMES:
+        raise RuntimeError("Could not load custom defenses:\n  " + "\n  ".join(_plugin_errors))
     spec, model_factory = get_task_from_run_config(dict(context.run_config))
     fraction_evaluate: float = context.run_config["fraction-evaluate"]
     num_rounds: int = context.run_config["num-server-rounds"]
@@ -1209,13 +1622,40 @@ def main(grid: Grid, context: Context) -> None:
     _total_clients = int(context.run_config.get("num-total-clients", 100))
     _selected_per_round = max(1, round(fraction_train * _total_clients))
 
+    # How many malicious clients the DEFENSE assumes (Krum family, Bulyan). This is an assumption about the
+    # threat, separate from how many clients the attack really uses. Priority (audit H10):
+    #   1. num-malicious-nodes > 0                      explicit count
+    #   2. defense-assumed-malicious-fraction >= 0      explicit fraction; identical for a clean baseline and its
+    #                                                   attacked runs, so the pair differs only by the attack
+    #   3. legacy auto: derived from the ATTACK's own malicious fraction (an oracle: the defense is told the true
+    #      attack size; a clean run gets 0, so clean and attacked runs run different defenses). Kept for reproducing
+    #      older runs; recorded as source "legacy-oracle-auto".
+    _assumed_origin = str(context.run_config.get("defense-assumed-malicious-origin", "") or "").strip()
     _toml_malicious = int(context.run_config.get("num-malicious-nodes", 0))
+    _assumed_fraction = float(context.run_config.get("defense-assumed-malicious-fraction", -1.0))
     if _toml_malicious > 0:
         num_malicious_nodes = _toml_malicious
+        assumed_source = "num-malicious-nodes"
+    elif _assumed_fraction >= 0.0:
+        if _assumed_fraction > 1.0:
+            raise ValueError(f"defense-assumed-malicious-fraction must be between 0 and 1, got {_assumed_fraction}")
+        num_malicious_nodes = round(_assumed_fraction * _selected_per_round)
+        assumed_source = "defense-assumed-malicious-fraction"
     elif _attack_cfg.enabled:
         num_malicious_nodes = round(_attack_cfg.malicious_fraction * _selected_per_round)
+        assumed_source = "legacy-oracle-auto"
     else:
         num_malicious_nodes = 0
+        assumed_source = "legacy-oracle-auto"
+
+    # Provenance of the assumption: explicit (the researcher gave it) | auto-resolved (the experiment runner chose one shared
+    # value for a clean baseline and its attacked runs) | derived-from-ground-truth (legacy oracle: taken from the attack itself).
+    if assumed_source == "legacy-oracle-auto":
+        _assumed_kind = "derived-from-ground-truth" if _attack_cfg.enabled else "auto-resolved"
+    elif _assumed_origin == "experiment-auto" and assumed_source == "defense-assumed-malicious-fraction":
+        _assumed_kind = "auto-resolved"
+    else:
+        _assumed_kind = "explicit"
 
     # For Byzantine-strict defenses (Bulyan, Krum/MultiKrum), cap num_malicious_nodes
     # at the defense's theoretical maximum so the strategy's correctness guarantees hold.
@@ -1235,8 +1675,37 @@ def main(grid: Grid, context: Context) -> None:
     _toml_select = int(context.run_config.get("num-nodes-to-select", 0))
     if _toml_select > 0:
         num_nodes_to_select = _toml_select
+        _select_source = "num-nodes-to-select"
     else:
         num_nodes_to_select = max(1, _selected_per_round - num_malicious_nodes - 2)
+        _select_source = "auto: selected_per_round - assumed_malicious - 2"
+
+    # Canonical effective configuration: written for every run (clean baselines too), after all auto values are known.
+    _eff_path = write_effective_config(
+        attack_engine.artifact_dir,
+        build_effective_config(
+            requested=dict(context.run_config),
+            strategy=strategy_name,
+            total_clients=_total_clients,
+            selected_per_round=_selected_per_round,
+            assumed_malicious_nodes=num_malicious_nodes,
+            assumed_source=assumed_source,
+            assumed_kind=_assumed_kind,
+            limitations=attack_config_limitations(_attack_cfg),
+            byzantine_cap=_byz_cap,
+            num_nodes_to_select=num_nodes_to_select,
+            num_nodes_to_select_source=_select_source,
+            attack_enabled=bool(_attack_cfg.enabled),
+            actual_malicious_fraction=float(_attack_cfg.malicious_fraction),
+            trust=resolve_trust_settings(context.run_config, strategy_name).as_dict(),
+            seed=resolved_seed,
+            eval_protocol=eval_protocol_info(
+                spec.dataset, str(context.run_config.get("dataset-eval-split", "")), spec.central_eval_split,
+                femnist_heldout_fraction(dict(context.run_config)), femnist_heldout_source(dict(context.run_config))),
+        ),
+    )
+    if _eff_path is not None:
+        print(f"[Provenance] effective config written to {_eff_path}")
 
     print(f"[Strategy] auto-config: strategy={strategy_name}, "
           f"total_clients={_total_clients}, selected_per_round={_selected_per_round}, "
@@ -1255,156 +1724,11 @@ def main(grid: Grid, context: Context) -> None:
         min_evaluate_nodes=min_evaluate_nodes,
         min_available_nodes=min_available_nodes,
     )
-
-    if strategy_name in {"fedavg", "avg"}:
-        strategy = AttackFedAvg(**common_kwargs)
-    elif strategy_name in {"fedavgm", "avgm"}:
-        strategy = AttackFedAvgM(**common_kwargs)
-    elif strategy_name in {"fedprox", "prox"}:
-        proximal_mu: float = float(context.run_config.get("proximal-mu", 0.0))
-        strategy = AttackFedProx(proximal_mu=proximal_mu, **common_kwargs)
-    elif strategy_name in {"qfedavg", "qffl"}:
-        q_param: float = float(context.run_config.get("q-param", 0.2))
-        strategy = AttackQFedAvg(q_param=q_param, **common_kwargs)
-    elif strategy_name in {"fedadagrad", "adagrad"}:
-        eta: float = float(context.run_config.get("eta", 0.1))
-        eta_l: float = float(context.run_config.get("eta-l", 0.1))
-        tau: float = float(context.run_config.get("tau", 0.001))
-        strategy = AttackFedAdagrad(eta=eta, eta_l=eta_l, tau=tau, **common_kwargs)
-    elif strategy_name in {"fedadam", "adam"}:
-        eta: float = float(context.run_config.get("eta", 0.1))
-        eta_l: float = float(context.run_config.get("eta-l", 0.1))
-        tau: float = float(context.run_config.get("tau", 0.001))
-        beta_1: float = float(context.run_config.get("beta-1", 0.9))
-        beta_2: float = float(context.run_config.get("beta-2", 0.99))
-        strategy = AttackFedAdam(
-            eta=eta,
-            eta_l=eta_l,
-            tau=tau,
-            beta_1=beta_1,
-            beta_2=beta_2,
-            **common_kwargs,
-        )
-    elif strategy_name in {"fedyogi", "yogi"}:
-        eta: float = float(context.run_config.get("eta", 0.1))
-        eta_l: float = float(context.run_config.get("eta-l", 0.1))
-        tau: float = float(context.run_config.get("tau", 0.001))
-        beta_1: float = float(context.run_config.get("beta-1", 0.9))
-        beta_2: float = float(context.run_config.get("beta-2", 0.99))
-        strategy = AttackFedYogi(
-            eta=eta,
-            eta_l=eta_l,
-            tau=tau,
-            beta_1=beta_1,
-            beta_2=beta_2,
-            **common_kwargs,
-        )
-    elif strategy_name in {"fedmedian", "median"}:
-        strategy = AttackFedMedian(**common_kwargs)
-    elif strategy_name in {"fedtrimmedavg", "trimmedavg", "trimmed"}:
-        beta: float = float(context.run_config.get("trimmed-beta", 0.2))
-        strategy = AttackFedTrimmedAvg(beta=beta, **common_kwargs)
-    elif strategy_name in {"krum"}:
-        strategy = AttackKrum(num_malicious_nodes=num_malicious_nodes, **common_kwargs)
-    elif strategy_name in {"multikrum", "multi-krum"}:
-        strategy = AttackMultiKrum(
-            num_malicious_nodes=num_malicious_nodes,
-            num_nodes_to_select=num_nodes_to_select,
-            **common_kwargs,
-        )
-    elif strategy_name in {"bulyan"}:
-        strategy = AttackBulyan(num_malicious_nodes=num_malicious_nodes, **common_kwargs)
-    elif strategy_name in {"foolsgold", "fools-gold"}:
-        trust_strength = float(context.run_config.get("trust-aggregation-strength", 0.15))
-        trust_min_weight = float(context.run_config.get("trust-min-weight", 0.75))
-        trust_warmup_rounds = int(context.run_config.get("trust-warmup-rounds", 5))
-        strategy = AttackFoolsGold(
-            trust_strength=trust_strength,
-            min_weight=trust_min_weight,
-            warmup_rounds=trust_warmup_rounds,
-            **common_kwargs,
-        )
-    elif strategy_name in {"flram", "flram-lite"}:
-        flram_min_score: float = float(context.run_config.get("flram-min-score", 0.05))
-        trust_strength = float(context.run_config.get("trust-aggregation-strength", 0.15))
-        trust_min_weight = float(context.run_config.get("trust-min-weight", 0.75))
-        trust_warmup_rounds = int(context.run_config.get("trust-warmup-rounds", 5))
-        strategy = AttackFLRAM(
-            min_score=flram_min_score,
-            trust_strength=trust_strength,
-            min_weight=trust_min_weight,
-            warmup_rounds=trust_warmup_rounds,
-            **common_kwargs,
-        )
-    elif strategy_name in {"mab-rfl", "mabrfl", "mab_rfl"}:
-        mab_decay: float = float(context.run_config.get("mab-rfl-reputation-decay", 0.8))
-        mab_current: float = float(context.run_config.get("mab-rfl-current-weight", 0.5))
-        mab_min_score: float = float(context.run_config.get("mab-rfl-min-score", 0.05))
-        trust_strength = float(context.run_config.get("trust-aggregation-strength", 0.15))
-        trust_min_weight = float(context.run_config.get("trust-min-weight", 0.75))
-        trust_warmup_rounds = int(context.run_config.get("trust-warmup-rounds", 5))
-        strategy = AttackMABRFL(
-            reputation_decay=mab_decay,
-            current_weight=mab_current,
-            min_score=mab_min_score,
-            trust_strength=trust_strength,
-            min_weight=trust_min_weight,
-            warmup_rounds=trust_warmup_rounds,
-            **common_kwargs,
-        )
-    elif strategy_name in {"fltrust", "fl-trust"}:
-        _nc = spec.num_classes or 10
-        # Auto-compute root size: ~30 samples per class, min 500 (for class coverage)
-        _raw_root = int(context.run_config.get("fltrust-root-size", 0) or 0)
-        fltrust_root_size = _raw_root if _raw_root > 0 else max(500, _nc * 30)
-        # Server epochs: 1 by default (paper-faithful). Override with fltrust-server-epochs.
-        fltrust_epochs = int(context.run_config.get("fltrust-server-epochs", 0) or 0) or 1
-        fltrust_batch_size: int = int(context.run_config.get("fltrust-root-batch-size", 32) or 32)
-        fltrust_lr: float = float(context.run_config.get("fltrust-server-lr", lr) or lr)
-        trust_strength = float(context.run_config.get("trust-aggregation-strength", 0.15))
-        trust_min_weight = float(context.run_config.get("trust-min-weight", 0.75))
-        trust_warmup_rounds = int(context.run_config.get("trust-warmup-rounds", 5) or 0)
-        print(f"[FLTrust] auto-config: num_classes={_nc}, root_size={fltrust_root_size}, "
-              f"server_epochs={fltrust_epochs}, batch_size={fltrust_batch_size}, lr={fltrust_lr}, "
-              f"trust_strength={trust_strength}, min_weight={trust_min_weight}, "
-              f"warmup_rounds={trust_warmup_rounds}")
-        _rc = dict(context.run_config)
-        _root_loader = load_centralized_dataset(
-            dataset=spec.dataset,
-            dataset_subset=str(_rc.get("dataset-subset", "")),
-            dataset_modality=str(_rc.get("dataset-modality", "auto")),
-            train_split=str(_rc.get("dataset-train-split", "train")),
-            eval_split=str(_rc.get("dataset-train-split", "train")),  # root = train split
-            image_key=str(_rc.get("image-key", "")),
-            text_key=str(_rc.get("text-key", "")),
-            audio_key=str(_rc.get("audio-key", "")),
-            label_key=str(_rc.get("label-key", "")),
-            num_classes=int(_rc.get("num-classes", 0) or 0),
-            hf_trust_remote_code=bool(_rc.get("hf-trust-remote-code", False)),
-            batch_size=fltrust_batch_size,
-            max_eval_examples=fltrust_root_size,
-        )
-        _device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
-        strategy = AttackFLTrust(
-            root_dataloader=_root_loader,
-            model_factory=model_factory,
-            device=_device,
-            server_lr=fltrust_lr,
-            server_epochs=fltrust_epochs,
-            trust_strength=trust_strength,
-            min_weight=trust_min_weight,
-            warmup_rounds=trust_warmup_rounds,
-            **common_kwargs,
-        )
-    else:
-        print(
-            "WARNING: Unknown strategy in run config: "
-            f"{strategy_name!r}. Falling back to 'fedavg'. "
-            "(Supported: fedavg, fedavgm, fedprox, qfedavg, fedadagrad, fedadam, "
-            "fedyogi, fedmedian, fedtrimmedavg, krum, multikrum, bulyan, "
-            "fltrust, foolsgold, flram, mab-rfl.)"
-        )
-        strategy = AttackFedAvg(**common_kwargs)
+    strategy = build_strategy(
+        strategy_name, dict(context.run_config), common_kwargs,
+        num_malicious_nodes=num_malicious_nodes, num_nodes_to_select=num_nodes_to_select,
+        spec=spec, lr=lr, model_factory=model_factory,
+    )
 
     # Attach the engine to the (attack-capable) strategy.
     if hasattr(strategy, "set_attack_engine"):
@@ -1416,9 +1740,11 @@ def main(grid: Grid, context: Context) -> None:
         # Feed evaluation metrics back into the attack engine (used by mode="adaptive").
         try:
             attack_engine.observe_server_evaluate(server_round=int(server_round), metrics=metrics)
-        except Exception:
-            pass
+        except Exception as exc:  # a bandit bookkeeping bug must be visible, but must not stop training
+            attack_engine.record_warning(kind="observe_server_evaluate_failed", message=repr(exc), server_round=int(server_round))
         return metrics
+
+    _identity_handshake(grid, attack_engine)
 
     result = strategy.start(
         grid=grid,
@@ -1441,6 +1767,24 @@ def main(grid: Grid, context: Context) -> None:
         checkpoint_path = Path("final_model.pt")
     print(f"\nSaving final model to: {checkpoint_path}")
     torch.save(state_dict, checkpoint_path)
+
+
+def _write_confusion_matrix(run_config: dict, server_round: int, confusion: Dict[Tuple[int, int], int]) -> None:
+    """Append this round's server-side confusion matrix to summaries/confusion_matrix.csv (long format, non-zero cells).
+
+    Columns: round,true_class,pred_class,count. Rows sum to the per-class support of the central evaluation set.
+    """
+    artifact_dir = run_config.get("artifact-dir") or run_config.get("artifact_dir")
+    if not artifact_dir:
+        return
+    path = Path(str(artifact_dir)) / "summaries" / "confusion_matrix.csv"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    new_file = not path.exists()
+    with path.open("a", encoding="utf-8") as f:
+        if new_file:
+            f.write("round,true_class,pred_class,count\n")
+        for (t_cls, p_cls), n in sorted(confusion.items()):
+            f.write(f"{int(server_round)},{t_cls},{p_cls},{n}\n")
 
 
 def global_evaluate(
@@ -1480,8 +1824,11 @@ def global_evaluate(
         num_classes=num_classes,
         hf_trust_remote_code=hf_trust_remote_code,
         max_eval_examples=max_central_eval_examples,
+        heldout_writer_fraction=femnist_heldout_fraction(dict(run_config)),
     )
-    test_loss, test_acc, per_class_acc, clf_metrics = test(model, test_dataloader, device)
+    confusion: Dict[Tuple[int, int], int] = {}
+    test_loss, test_acc, per_class_acc, clf_metrics = test(model, test_dataloader, device, confusion_out=confusion)
+    _write_confusion_matrix(run_config, server_round, confusion)
 
     # Optional: backdoor-triggered evaluation (ASR).
     # This uses the backdoor config from `[tool.flwr.attack.attacks.backdoor]`.
@@ -1491,9 +1838,19 @@ def global_evaluate(
     for cls_id, cls_acc in per_class_acc.items():
         metrics[f"class_{cls_id}_accuracy"] = float(cls_acc)
 
-    if attack_cfg.backdoor.enabled:
+    # Backdoor evaluation (protocol v2, see docs/remediation/REMEDIATION.md H1).
+    # backdoor-eval: "auto" = only when this run's attack config can execute a backdoor,
+    # "always" = also for clean controls (an explicit triggered-evaluation control),
+    # "never" = off. Undefined values are omitted, never written as 0 or NaN.
+    bd_mode = str(run_config.get("backdoor-eval", "auto") or "auto").strip().lower()
+    if bd_mode not in {"auto", "always", "never"}:
+        raise ValueError(f"backdoor-eval must be auto|always|never, got '{bd_mode}'")
+    run_bd = (bd_mode == "always" and attack_cfg.backdoor.enabled) or (
+        bd_mode == "auto" and backdoor_attack_possible(attack_cfg)
+    )
+    if run_bd:
         bd = attack_cfg.backdoor
-        bd_loss, bd_asr = test_backdoor(
+        r = evaluate_backdoor(
             model,
             test_dataloader,
             device,
@@ -1502,7 +1859,10 @@ def global_evaluate(
             patch_size=int(bd.patch_size),
             blend_alpha=float(bd.blend_alpha),
         )
-        metrics["backdoor_asr"] = float(bd_asr)
-        metrics["backdoor_loss"] = float(bd_loss)
+        if r["asr"] is not None:
+            metrics["backdoor_asr"] = float(r["asr"])
+            metrics["backdoor_loss"] = float(r["loss"])
+            metrics["backdoor_clean_target_rate"] = float(r["clean_target_rate"])
+            metrics["backdoor_eligible_examples"] = float(r["eligible"])
 
     return MetricRecord(metrics)

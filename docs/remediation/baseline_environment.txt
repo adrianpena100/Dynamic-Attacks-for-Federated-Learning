@@ -1,0 +1,5 @@
+date: 2026-12-03T05:51:56Z
+head: 2b90c1c042687352cee87df8e73f7f26a24d0fd1
+uncommitted entries:       59
+Python 3.10.11
+flwr 1.25.0 torch 2.8.0 numpy 2.2.6 sklearn 1.7.2 cuda False mps True

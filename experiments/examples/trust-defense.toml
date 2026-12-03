@@ -1,0 +1,39 @@
+# Tiny settings so the example finishes in a few minutes on a laptop (MNIST, 10 clients, 3 rounds). These numbers say
+# nothing about robustness: for real results raise rounds (30-100), clients (50-100) and use 3+ seeds.
+# Every setting is documented in pyproject.toml; per-defense settings are in pytorchexample/strategy_params.py.
+
+# Trust-weighted defenses with their own settings. FLRAM and MAB-RFL both use the shared trust layer (trust_* keys) and have
+# settings of their own; those go in [defense.overrides.<name>] so each applies to that defense only.
+#   ./run.sh experiments/examples/trust-defense.toml
+[experiment]
+name = "example-trust-defense"
+seeds = [1337]
+database = false
+
+[data]
+dataset = "ylecun/mnist"
+partitioner = "dirichlet"
+alpha = 0.5
+
+[model]
+name = "simple-cnn"
+
+[training]
+rounds = 3
+clients = 10
+
+[defense]
+name = ["flram", "mab-rfl"]
+trust_strength = 1.0          # shared trust layer, applies to both (0 = plain average with logging, 1 = full weighting)
+trust_warmup_rounds = 0       # rounds at the start in which the defense is OFF (0 = on from round 1)
+
+[defense.overrides.flram]
+flram_min_score = 0.1         # lowest reliability score FLRAM can give a client
+
+[defense.overrides.mab-rfl]
+mab_rfl_reputation_decay = 0.7
+mab_rfl_current_weight = 0.6
+
+[attack]
+preset = "fixed-alie"
+malicious_fraction = 0.3

@@ -1,0 +1,35 @@
+# A tiny experiment to check that everything works end to end (a few minutes on a laptop).
+#   ./run.sh experiments/quick-test.toml --dry-run     show the plan, run nothing
+#   ./run.sh experiments/quick-test.toml               run it
+#
+# 2 defenses x (1 clean baseline + 2 attacks) = 6 short runs.
+# Not a research setting: 3 rounds and 10 clients are far too small to say anything about robustness.
+
+[experiment]
+name = "quick-test"
+seeds = [1337]
+database = false               # do not store these throwaway runs in the results database
+timeout_minutes = 10          # stop a run that hangs instead of waiting forever (0 = no limit)
+retries = 1                    # try a failed or timed-out run once more
+
+[data]
+dataset = "ylecun/mnist"
+partitioner = "dirichlet"
+alpha = 0.5
+
+[model]
+name = "simple-cnn"            # a small CNN; "auto" lets the dataset pick, "resnet18" is the larger option
+
+[training]
+rounds = 3
+clients = 10
+local_epochs = 1
+learning_rate = 0.05
+batch_size = 32
+
+[defense]
+name = ["fedmedian", "foolsgold"]
+
+[attack]
+preset = ["fixed-sign-flip", "mab-churn"]
+malicious_fraction = 0.3

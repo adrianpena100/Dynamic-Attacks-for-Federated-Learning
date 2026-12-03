@@ -13,10 +13,62 @@ It also saves logs and metrics so you can compare runs.
 From the project root:
 
 ```bash
-pip install -e .
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
 ```
 
-## Run a basic experiment
+`./run.sh` and `./run_thesis_sweep.sh` look for Python in this order: `$DYNAMIC_FL_PYTHON`,
+`../myenv/bin/python`, `./.venv/bin/python`, then `python3`. The chosen one must be able to
+`import flwr`. To use a specific interpreter: `DYNAMIC_FL_PYTHON=/path/to/python ./run.sh`.
+
+## Start here
+
+This repo is a testbed for federated learning attacks and defenses, built for trying **cohort scheduling**
+(which clients are malicious and when that set changes) and **bandit attackers** (an attacker that learns which
+attack hurts a defense most). New here? Read `docs/QUICKSTART.md`: install, a 3-minute check, then one
+example for cohort scheduling and one for bandit knobs.
+
+```bash
+./run.sh experiments/my-experiment.toml --dry-run   # validate and show the plan, run nothing
+./run.sh experiments/my-experiment.toml             # run it; the file decides single run or sweep; prints the results page path
+./run.sh                                            # run the experiment.toml in the repo root
+```
+
+**The short version.** Edit an experiment file (copy one of `experiments/examples/`: `clean`, `fixed-attack`, `trust-defense`,
+`krum-trimmed`, `adaptive`, `stacked`, `sweep`), run it with the command above, open `logs/experiments/<name>__<time>/index.html`.
+Every setting, its allowed values and which defenses read it is documented in `pyproject.toml`; per-defense settings go in
+`[defense.overrides.<name>]`. Supported defenses, attack modes, optional stages (database, literature comparison, paid agent analysis,
+all off or free by default) and how to verify are listed in `docs/QUICKSTART.md` ("At a glance") and `docs/CAPABILITIES.md`.
+
+You describe an experiment in one TOML file: write a single value or a list for any setting (lists become a
+sweep, and a clean baseline is added for every defense and seed). `experiments/template.toml` lists every
+knob; `experiments/cohort-scheduling.toml` and `experiments/bandit-knobs.toml` are small ready-to-run
+examples. One command then produces the logs (one folder per run), a database entry, a comparison with a
+205-paper literature knowledge base and the MITRE ATLAS techniques, and an HTML report:
+`logs/experiments/<name>__<time>/index.html`.
+
+Check that everything works on your machine with `python scripts/verify_framework.py --quick` (about a minute) or without
+`--quick` (real 2-3 round runs, about 10 minutes). Each check reports PASS, FAIL, PARTIAL, SKIPPED, BLOCKED, NOT IMPLEMENTED or
+NOT APPLICABLE. Honest caveats of the current state are in `docs/remediation/REMEDIATION.md` and `docs/remediation/HISTORICAL_IMPACT.md`
+(which earlier results may be affected by the 2026-12 audit).
+
+Other ways to run:
+
+```bash
+./run.sh --preflight                     # check pyproject.toml's single-run config without training
+./run.sh --single                        # one run from pyproject.toml even if experiment.toml exists
+./run_thesis_sweep.sh --name my_sweep    # the older pipe-delimited sweep format (defaults to the small pilot file)
+```
+
+Add your own defense by dropping a file in `defenses/` with `@register_defense("my-defense")` (see
+`defenses/example_norm_weighted_mean.py`). `pyproject.toml` is still the base configuration that every run
+starts from, and Flower requires it; experiment files override it per run.
+
+After a single run, `./run.sh` stores it in the database and writes `report.html`. Extras are opt-in:
+`RUN_DB_ANALYSIS=1`, `RUN_NOTEBOOK=1`, `CALL_LLM_ANALYSIS=1` (needs `ANTHROPIC_API_KEY`); `STORE_IN_DB=0`
+skips the database. For the full inventory of what the framework can do, see `docs/CAPABILITIES.md`.
+
+## Run a basic experiment (plain Flower)
 
 ```bash
 flwr run .
@@ -69,12 +121,14 @@ When launched through the runner, the final checkpoint is saved at
 `logs/<run-name>/checkpoints/final_model.pt` with the rest of that run's
 artifacts.
 
-`./run.sh` performs local analysis, database ingestion, notebook generation,
-and LLM analysis after training. To keep the workflow fully local and skip the
-external LLM API call:
+A single run through `./run.sh --single` (or `./run.sh` when there is no `experiment.toml`) does local
+analysis, writes `report.html`, and stores the run in the database. Everything that needs a network or extra
+software is opt-in, so nothing leaves your machine by default:
 
 ```bash
-CALL_LLM_ANALYSIS=0 ./run.sh
+RUN_NOTEBOOK=1 ./run.sh --single        # also write a Jupyter notebook report
+CALL_LLM_ANALYSIS=1 ./run.sh --single   # also call the Claude API (needs ANTHROPIC_API_KEY)
+STORE_IN_DB=0 ./run.sh --single         # skip the database
 ```
 
 
@@ -151,8 +205,9 @@ See also: [docs/how_to_run_llm_sweep_analysis.md](docs/how_to_run_llm_sweep_anal
 
 ## Change settings
 
-Most settings live in `pyproject.toml`. That file has the knobs for runs,
-data, attacks, and training.
+`pyproject.toml` is the commented reference of every setting (defaults, allowed values, which defenses and modes use each one).
+To run an experiment you write an experiment file instead (see "Start here"); edit `pyproject.toml` only to change the defaults of plain
+`flwr run` / `./run.sh --single` runs.
 
 ## Where outputs go
 
@@ -172,13 +227,20 @@ logs/<run-name>/
 
 ```text
 dynamic_fl/
+  experiment.toml            your experiment (./run.sh with no argument runs this)
+  experiments/               template.toml, ready-to-run examples, presets/ (attack and defense bundles)
+  defenses/                  your own defenses (plugins, see example_norm_weighted_mean.py)
   pytorchexample/
-    client_app.py
-    server_app.py
-    task.py
+    client_app.py, server_app.py, task.py   the Flower app, attack engine, built-in defenses
+    defense_registry.py, defense_api.py     the plugin system
   scripts/
-    run_simulation_and_log.py
-  pyproject.toml
-  run_thesis_sweep.sh
-  README.md
+    run_experiment.py        runs an experiment file; experiment_plan.py expands it into runs
+    preflight.py             validation before training
+    generate_html_report.py  per-run report; generate_experiment_html.py = results page
+    run_simulation_and_log.py   runs one simulation and writes its log folder
+  db/                        SQLite schema, ingest, knowledge base (205 papers), ATLAS mapping, comparison
+  docs/QUICKSTART.md         start here; docs/CAPABILITIES.md = full inventory
+  tests/
+  pyproject.toml             base configuration (Flower requires it)
+  run.sh, run_thesis_sweep.sh
 ```

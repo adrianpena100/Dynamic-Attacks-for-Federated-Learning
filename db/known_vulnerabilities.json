@@ -521,7 +521,7 @@
       ],
       "mechanism": "ALIE crafts updates at mu-z*sigma, staying within honest variance bounds to bypass Krum distance scoring",
       "atlas_ids": [
-        "AML.T0018.000",
+        "AML.T0147.002",
         "AML.T0015"
       ]
     },
@@ -537,7 +537,7 @@
       ],
       "mechanism": "ALIE passes Krum-based first stage of Bulyan, then distorts coordinate-wise trimmed mean",
       "atlas_ids": [
-        "AML.T0018.000",
+        "AML.T0147.002",
         "AML.T0015"
       ]
     },
@@ -557,7 +557,7 @@
       ],
       "mechanism": "ALIE stays within trimming bounds by operating within population standard deviation",
       "atlas_ids": [
-        "AML.T0018.000",
+        "AML.T0147.002",
         "AML.T0015"
       ]
     },
@@ -573,7 +573,7 @@
       ],
       "mechanism": "ALIE shifts coordinate-wise median by clustering at distribution edge",
       "atlas_ids": [
-        "AML.T0018.000",
+        "AML.T0147.002",
         "AML.T0015"
       ]
     },
@@ -588,7 +588,7 @@
       ],
       "mechanism": "FLTrust's cosine-similarity scoring detects ALIE's directional deviation from root update",
       "atlas_ids": [
-        "AML.T0018.000"
+        "AML.T0147.002"
       ]
     },
     {
@@ -605,7 +605,7 @@
       ],
       "mechanism": "Fang attack optimizes malicious updates to minimize Krum distance score while maximizing damage",
       "atlas_ids": [
-        "AML.T0018.000",
+        "AML.T0147.002",
         "AML.T0031"
       ]
     },
@@ -620,7 +620,7 @@
       ],
       "mechanism": "Optimized to pass Bulyan's Krum-based first stage",
       "atlas_ids": [
-        "AML.T0018.000",
+        "AML.T0147.002",
         "AML.T0031"
       ]
     },
@@ -637,7 +637,7 @@
       ],
       "mechanism": "Full-Trim variant optimizes within trimming bounds",
       "atlas_ids": [
-        "AML.T0018.000",
+        "AML.T0147.002",
         "AML.T0031"
       ]
     },
@@ -653,7 +653,7 @@
       ],
       "mechanism": "Optimized to shift coordinate-wise median",
       "atlas_ids": [
-        "AML.T0018.000",
+        "AML.T0147.002",
         "AML.T0031"
       ]
     },
@@ -668,7 +668,7 @@
       ],
       "mechanism": "Adaptive Fang variant can partially degrade FLTrust performance",
       "atlas_ids": [
-        "AML.T0018.000"
+        "AML.T0147.002"
       ]
     },
     {
@@ -685,7 +685,7 @@
       ],
       "mechanism": "Maximizes deviation while staying within maximum pairwise distance bound",
       "atlas_ids": [
-        "AML.T0018.000",
+        "AML.T0147.002",
         "AML.T0015"
       ]
     },
@@ -700,7 +700,7 @@
       ],
       "mechanism": "Distance-constrained attack passes Krum first stage",
       "atlas_ids": [
-        "AML.T0018.000",
+        "AML.T0147.002",
         "AML.T0015"
       ]
     },
@@ -718,7 +718,7 @@
       ],
       "mechanism": "Operates within trimming bounds while maximizing directional damage",
       "atlas_ids": [
-        "AML.T0018.000",
+        "AML.T0147.002",
         "AML.T0015"
       ]
     },
@@ -734,7 +734,7 @@
       ],
       "mechanism": "Shifts coordinate-wise median within distance constraint",
       "atlas_ids": [
-        "AML.T0018.000",
+        "AML.T0147.002",
         "AML.T0015"
       ]
     },
@@ -747,7 +747,7 @@
       "confirmed_by": [],
       "mechanism": "Can partially degrade FLTrust when optimized against cosine scoring",
       "atlas_ids": [
-        "AML.T0018.000"
+        "AML.T0147.002"
       ]
     },
     {
@@ -764,7 +764,7 @@
       ],
       "mechanism": "Minimizes sum of distances to honest updates while poisoning",
       "atlas_ids": [
-        "AML.T0018.000",
+        "AML.T0147.002",
         "AML.T0015"
       ]
     },
@@ -779,7 +779,7 @@
       ],
       "mechanism": "Low-distance attack passes Bulyan's Krum-based filter",
       "atlas_ids": [
-        "AML.T0018.000",
+        "AML.T0147.002",
         "AML.T0015"
       ]
     },
@@ -797,7 +797,7 @@
       ],
       "mechanism": "Stays within trimming bounds while poisoning",
       "atlas_ids": [
-        "AML.T0018.000",
+        "AML.T0147.002",
         "AML.T0015"
       ]
     },
@@ -813,7 +813,7 @@
       ],
       "mechanism": "Shifts median via distance-minimized poisoned updates",
       "atlas_ids": [
-        "AML.T0018.000",
+        "AML.T0147.002",
         "AML.T0015"
       ]
     },
@@ -833,7 +833,7 @@
       ],
       "mechanism": "Makes inner product with true gradient negative, exploiting high gradient variance",
       "atlas_ids": [
-        "AML.T0018.000",
+        "AML.T0147.002",
         "AML.T0015"
       ]
     },
@@ -852,7 +852,7 @@
       ],
       "mechanism": "IPM can operate within trimming bounds while reversing gradient direction",
       "atlas_ids": [
-        "AML.T0018.000",
+        "AML.T0147.002",
         "AML.T0015"
       ]
     },
@@ -869,7 +869,7 @@
       ],
       "mechanism": "IPM shifts median by making majority of coordinates negative-correlated",
       "atlas_ids": [
-        "AML.T0018.000",
+        "AML.T0147.002",
         "AML.T0015"
       ]
     },
@@ -882,7 +882,7 @@
       "confirmed_by": [],
       "mechanism": "IPM can pass Krum-based filter when variance is high",
       "atlas_ids": [
-        "AML.T0018.000",
+        "AML.T0147.002",
         "AML.T0015"
       ]
     },
@@ -902,7 +902,7 @@
       ],
       "mechanism": "Large-magnitude sign-flipped updates are detectable by Krum but small-scale flips can bypass",
       "atlas_ids": [
-        "AML.T0018.000"
+        "AML.T0147.002"
       ]
     },
     {
@@ -920,7 +920,7 @@
       ],
       "mechanism": "Sign-flipped coordinates within trimming bounds shift the trimmed mean",
       "atlas_ids": [
-        "AML.T0018.000"
+        "AML.T0147.002"
       ]
     },
     {
@@ -935,7 +935,7 @@
       ],
       "mechanism": "When enough clients flip, the median shifts direction",
       "atlas_ids": [
-        "AML.T0018.000"
+        "AML.T0147.002"
       ]
     },
     {
@@ -950,7 +950,7 @@
       ],
       "mechanism": "FLTrust assigns near-zero cosine similarity to sign-flipped updates",
       "atlas_ids": [
-        "AML.T0018.000"
+        "AML.T0147.002"
       ]
     },
     {
@@ -966,7 +966,7 @@
       ],
       "mechanism": "Large-magnitude Gaussian noise is filtered by Krum; small noise degrades convergence",
       "atlas_ids": [
-        "AML.T0018.000"
+        "AML.T0147.002"
       ]
     },
     {
@@ -982,7 +982,7 @@
       ],
       "mechanism": "Noise within trimming bounds passes through and adds bias",
       "atlas_ids": [
-        "AML.T0018.000"
+        "AML.T0147.002"
       ]
     },
     {
@@ -997,7 +997,7 @@
       ],
       "mechanism": "Medium-magnitude noise can shift individual coordinates' median",
       "atlas_ids": [
-        "AML.T0018.000"
+        "AML.T0147.002"
       ]
     },
     {
@@ -1012,7 +1012,7 @@
       ],
       "mechanism": "Random noise produces low cosine similarity with root update, gets downweighted",
       "atlas_ids": [
-        "AML.T0018.000"
+        "AML.T0147.002"
       ]
     },
     {
@@ -1104,7 +1104,7 @@
       ],
       "mechanism": "Scaled backdoor updates can bypass Krum if constrained within honest distance range",
       "atlas_ids": [
-        "AML.T0018",
+        "AML.T0147",
         "AML.T0043.004"
       ]
     },
@@ -1119,7 +1119,7 @@
       ],
       "mechanism": "Constrained backdoor updates survive coordinate-wise trimming",
       "atlas_ids": [
-        "AML.T0018",
+        "AML.T0147",
         "AML.T0043.004"
       ]
     },
@@ -1134,7 +1134,7 @@
       ],
       "mechanism": "Backdoor updates close to honest distribution pass median aggregation",
       "atlas_ids": [
-        "AML.T0018",
+        "AML.T0147",
         "AML.T0043.004"
       ]
     },
@@ -1150,7 +1150,7 @@
       ],
       "mechanism": "PoisonedFL and BadSampler show FLTrust can be bypassed with careful attack design",
       "atlas_ids": [
-        "AML.T0018",
+        "AML.T0147",
         "AML.T0043.004"
       ]
     },
@@ -1168,7 +1168,7 @@
       ],
       "mechanism": "Backdoor updates may not trigger Sybil detection if diverse enough",
       "atlas_ids": [
-        "AML.T0018",
+        "AML.T0147",
         "AML.T0043.004"
       ]
     },
@@ -1181,7 +1181,7 @@
       "confirmed_by": [],
       "mechanism": "Multi-round consistency attack breaks Krum's per-round distance filtering",
       "atlas_ids": [
-        "AML.T0018.000",
+        "AML.T0147.002",
         "AML.T0031"
       ]
     },
@@ -1194,7 +1194,7 @@
       "confirmed_by": [],
       "mechanism": "Gradual multi-round poisoning evades trimming",
       "atlas_ids": [
-        "AML.T0018.000",
+        "AML.T0147.002",
         "AML.T0031"
       ]
     },
@@ -1207,7 +1207,7 @@
       "confirmed_by": [],
       "mechanism": "Consistent multi-round manipulation shifts median over time",
       "atlas_ids": [
-        "AML.T0018.000",
+        "AML.T0147.002",
         "AML.T0031"
       ]
     },
@@ -1220,7 +1220,7 @@
       "confirmed_by": [],
       "mechanism": "Multi-round consistency degrades FLTrust's root-based scoring over time",
       "atlas_ids": [
-        "AML.T0018.000",
+        "AML.T0147.002",
         "AML.T0031"
       ]
     },
@@ -1236,7 +1236,7 @@
       ],
       "mechanism": "Distributed trigger reduces per-client backdoor magnitude, bypassing Krum distance filter",
       "atlas_ids": [
-        "AML.T0018",
+        "AML.T0147",
         "AML.T0043.004"
       ]
     },
@@ -1252,7 +1252,7 @@
       ],
       "mechanism": "Constraining and scaling can bypass norm-based detection in earlier defenses",
       "atlas_ids": [
-        "AML.T0018",
+        "AML.T0147",
         "AML.T0015"
       ]
     },
@@ -1267,7 +1267,7 @@
       ],
       "mechanism": "Scaled updates can evade FoolsGold's similarity detection",
       "atlas_ids": [
-        "AML.T0018",
+        "AML.T0147",
         "AML.T0015"
       ]
     },
@@ -1280,7 +1280,7 @@
       "confirmed_by": [],
       "mechanism": "Targets low-change parameters that Krum doesn't focus on, persisting across rounds",
       "atlas_ids": [
-        "AML.T0018",
+        "AML.T0147",
         "AML.T0043.004"
       ]
     },
@@ -1293,7 +1293,7 @@
       "confirmed_by": [],
       "mechanism": "Low-magnitude changes in rare parameters evade FoolsGold similarity detection",
       "atlas_ids": [
-        "AML.T0018",
+        "AML.T0147",
         "AML.T0043.004"
       ]
     },
@@ -1308,7 +1308,7 @@
       ],
       "mechanism": "Edge-case inputs produce unusual but not outlier gradients",
       "atlas_ids": [
-        "AML.T0018",
+        "AML.T0147",
         "AML.T0043.004"
       ]
     },
@@ -1323,7 +1323,7 @@
       ],
       "mechanism": "Moderate noise can pass Bulyan's selection stage under non-IID heterogeneity",
       "atlas_ids": [
-        "AML.T0018.000"
+        "AML.T0147.002"
       ]
     },
     {
@@ -1337,7 +1337,7 @@
       ],
       "mechanism": "Sign flipping disrupts Bulyan's coordinate-wise trimmed mean stage",
       "atlas_ids": [
-        "AML.T0018.000"
+        "AML.T0147.002"
       ]
     },
     {
@@ -1361,7 +1361,7 @@
       "confirmed_by": [],
       "mechanism": "Random noise diversifies gradient histories, weakening FoolsGold similarity detection",
       "atlas_ids": [
-        "AML.T0018.000"
+        "AML.T0147.002"
       ]
     },
     {
@@ -1373,7 +1373,7 @@
       "confirmed_by": [],
       "mechanism": "Sign flip creates distinctive gradient patterns FoolsGold may not flag as Sybil",
       "atlas_ids": [
-        "AML.T0018.000"
+        "AML.T0147.002"
       ]
     },
     {
@@ -1385,7 +1385,7 @@
       "confirmed_by": [],
       "mechanism": "ALIE produces identical updates across malicious clients but within honest bounds",
       "atlas_ids": [
-        "AML.T0018.000",
+        "AML.T0147.002",
         "AML.T0015"
       ]
     },
@@ -1401,7 +1401,7 @@
       ],
       "mechanism": "DnC's dimension-chunked clustering effectively isolates random noise outliers",
       "atlas_ids": [
-        "AML.T0018.000"
+        "AML.T0147.002"
       ]
     },
     {
@@ -1413,7 +1413,7 @@
       "confirmed_by": [],
       "mechanism": "ALIE's distribution-aware crafting can evade DnC's per-chunk filtering",
       "atlas_ids": [
-        "AML.T0018.000",
+        "AML.T0147.002",
         "AML.T0015"
       ]
     },
@@ -1429,7 +1429,7 @@
       ],
       "mechanism": "ALIE's small perturbations may not trigger clipping threshold",
       "atlas_ids": [
-        "AML.T0018.000",
+        "AML.T0147.002",
         "AML.T0015"
       ]
     },
@@ -1444,7 +1444,7 @@
       ],
       "mechanism": "IPM reverses gradient direction within clipping bounds",
       "atlas_ids": [
-        "AML.T0018.000",
+        "AML.T0147.002",
         "AML.T0015"
       ]
     },
@@ -1459,7 +1459,7 @@
       ],
       "mechanism": "Geometric median is robust to random noise outliers",
       "atlas_ids": [
-        "AML.T0018.000"
+        "AML.T0147.002"
       ]
     },
     {
@@ -1471,7 +1471,7 @@
       "confirmed_by": [],
       "mechanism": "Geometric median downweights directionally opposite updates",
       "atlas_ids": [
-        "AML.T0018.000"
+        "AML.T0147.002"
       ]
     },
     {
@@ -1485,7 +1485,7 @@
       ],
       "mechanism": "DnC designed to resist optimization-based attacks like Fang",
       "atlas_ids": [
-        "AML.T0018.000"
+        "AML.T0147.002"
       ]
     },
     {
@@ -1499,7 +1499,7 @@
       ],
       "mechanism": "DnC's dimension-chunked clustering resists even aggregation-agnostic attacks",
       "atlas_ids": [
-        "AML.T0018.000"
+        "AML.T0147.002"
       ]
     },
     {
@@ -1511,7 +1511,7 @@
       "confirmed_by": [],
       "mechanism": "Optimized attacks can bypass FoolsGold's similarity-based detection",
       "atlas_ids": [
-        "AML.T0018.000",
+        "AML.T0147.002",
         "AML.T0031"
       ]
     },
@@ -1524,7 +1524,7 @@
       "confirmed_by": [],
       "mechanism": "ALIE maintains sign consistency with honest updates, evading sign-based filtering",
       "atlas_ids": [
-        "AML.T0018.000",
+        "AML.T0147.002",
         "AML.T0015"
       ]
     },
@@ -1537,7 +1537,7 @@
       "confirmed_by": [],
       "mechanism": "SignGuard detects inconsistent gradient signs from optimization-based attacks",
       "atlas_ids": [
-        "AML.T0018.000"
+        "AML.T0147.002"
       ]
     },
     {
@@ -1549,7 +1549,7 @@
       "confirmed_by": [],
       "mechanism": "FLRAM's norm+direction+sign scoring detects random noise",
       "atlas_ids": [
-        "AML.T0018.000"
+        "AML.T0147.002"
       ]
     },
     {
@@ -1561,7 +1561,7 @@
       "confirmed_by": [],
       "mechanism": "Sign flipping caught by FLRAM's sign agreement sub-score",
       "atlas_ids": [
-        "AML.T0018.000"
+        "AML.T0147.002"
       ]
     },
     {
@@ -1587,7 +1587,7 @@
       ],
       "mechanism": "FLAME's clustering isolates backdoor-injected updates",
       "atlas_ids": [
-        "AML.T0018"
+        "AML.T0147"
       ]
     },
     {
@@ -1601,7 +1601,7 @@
       ],
       "mechanism": "Distributed trigger fragments may individually pass clustering",
       "atlas_ids": [
-        "AML.T0018",
+        "AML.T0147",
         "AML.T0043.004"
       ]
     },
@@ -1616,7 +1616,7 @@
       ],
       "mechanism": "DeepSight's model inspection detects backdoor trigger patterns",
       "atlas_ids": [
-        "AML.T0018"
+        "AML.T0147"
       ]
     },
     {
@@ -1631,7 +1631,7 @@
       ],
       "mechanism": "Constrain-and-scale bypasses norm bounding by scaling within bounds",
       "atlas_ids": [
-        "AML.T0018",
+        "AML.T0147",
         "AML.T0015"
       ]
     },
@@ -1644,7 +1644,7 @@
       "confirmed_by": [],
       "mechanism": "Norm bounding clips high-magnitude noise updates",
       "atlas_ids": [
-        "AML.T0018.000"
+        "AML.T0147.002"
       ]
     },
     {
@@ -1673,7 +1673,7 @@
       ],
       "mechanism": "Random noise produces near-zero cosine similarity with root update",
       "atlas_ids": [
-        "AML.T0018.000"
+        "AML.T0147.002"
       ]
     },
     {
@@ -1688,7 +1688,7 @@
       ],
       "mechanism": "Sign-flipped updates get negative cosine similarity, effectively zero-weighted",
       "atlas_ids": [
-        "AML.T0018.000"
+        "AML.T0147.002"
       ]
     },
     {
@@ -1716,7 +1716,7 @@
       ],
       "mechanism": "Adaptive Fang variant optimized against cosine scoring can partially succeed",
       "atlas_ids": [
-        "AML.T0018.000"
+        "AML.T0147.002"
       ]
     },
     {
@@ -1728,7 +1728,7 @@
       "confirmed_by": [],
       "mechanism": "Multiple adaptive evasion modules conceal backdoor indicators, bypassing FoolsGold similarity check",
       "atlas_ids": [
-        "AML.T0018",
+        "AML.T0147",
         "AML.T0015"
       ]
     },
@@ -1741,7 +1741,7 @@
       "confirmed_by": [],
       "mechanism": "3DFed evades DeepSight's deep model inspection via adaptive concealment",
       "atlas_ids": [
-        "AML.T0018",
+        "AML.T0147",
         "AML.T0015"
       ]
     },
@@ -1754,7 +1754,7 @@
       "confirmed_by": [],
       "mechanism": "3DFed bypasses FLAME's clustering-based detection with modular evasion",
       "atlas_ids": [
-        "AML.T0018",
+        "AML.T0147",
         "AML.T0015"
       ]
     },
@@ -1767,7 +1767,7 @@
       "confirmed_by": [],
       "mechanism": "3DFed evades FL-Detector's consistency-based malicious client detection",
       "atlas_ids": [
-        "AML.T0018",
+        "AML.T0147",
         "AML.T0015"
       ]
     },
@@ -1780,7 +1780,7 @@
       "confirmed_by": [],
       "mechanism": "Layer-distributed poisoning avoids the similarity patterns FoolsGold uses for Sybil detection",
       "atlas_ids": [
-        "AML.T0018",
+        "AML.T0147",
         "AML.T0015"
       ]
     },
@@ -1793,7 +1793,7 @@
       "confirmed_by": [],
       "mechanism": "Adversarially optimized trigger survives Krum's distance-based filtering across rounds",
       "atlas_ids": [
-        "AML.T0018",
+        "AML.T0147",
         "AML.T0043.004"
       ]
     },
@@ -1806,7 +1806,7 @@
       "confirmed_by": [],
       "mechanism": "A3FL optimizes against worst-case defense unlearning, evading 12 defenses including FoolsGold",
       "atlas_ids": [
-        "AML.T0018",
+        "AML.T0147",
         "AML.T0043.004"
       ]
     },
@@ -1819,7 +1819,7 @@
       "confirmed_by": [],
       "mechanism": "A3FL adapts to survive FLAME's clustering-based backdoor detection",
       "atlas_ids": [
-        "AML.T0018",
+        "AML.T0147",
         "AML.T0043.004"
       ]
     },
@@ -1832,7 +1832,7 @@
       "confirmed_by": [],
       "mechanism": "Alternating honest/malicious behavior deceives reputation-based defense scoring",
       "atlas_ids": [
-        "AML.T0018.000",
+        "AML.T0147.002",
         "AML.T0031"
       ]
     },
@@ -1845,7 +1845,7 @@
       "confirmed_by": [],
       "mechanism": "Exploits skewed gradient distributions under heterogeneity to hide within honest gradient tail",
       "atlas_ids": [
-        "AML.T0018.000",
+        "AML.T0147.002",
         "AML.T0015"
       ]
     },
@@ -1858,7 +1858,7 @@
       "confirmed_by": [],
       "mechanism": "Skewness-aware positioning evades coordinate-wise trimming under heterogeneous data",
       "atlas_ids": [
-        "AML.T0018.000",
+        "AML.T0147.002",
         "AML.T0015"
       ]
     },
@@ -1871,7 +1871,7 @@
       "confirmed_by": [],
       "mechanism": "Gradient skewness exploitation shifts coordinate-wise median under non-IID data",
       "atlas_ids": [
-        "AML.T0018.000",
+        "AML.T0147.002",
         "AML.T0015"
       ]
     },
@@ -1884,7 +1884,7 @@
       "confirmed_by": [],
       "mechanism": "Augmented-Lagrangian optimization automatically satisfies Krum distance constraints while poisoning",
       "atlas_ids": [
-        "AML.T0018.000",
+        "AML.T0147.002",
         "AML.T0031"
       ]
     },
@@ -1897,7 +1897,7 @@
       "confirmed_by": [],
       "mechanism": "Multi-constraint optimization adapts malicious updates to pass coordinate-wise trimming",
       "atlas_ids": [
-        "AML.T0018.000",
+        "AML.T0147.002",
         "AML.T0031"
       ]
     },
@@ -1910,7 +1910,7 @@
       "confirmed_by": [],
       "mechanism": "Compact malicious subnetwork embedded in benign update passes Krum distance scoring",
       "atlas_ids": [
-        "AML.T0018.000",
+        "AML.T0147.002",
         "AML.T0015"
       ]
     },
@@ -1923,7 +1923,7 @@
       "confirmed_by": [],
       "mechanism": "Pill subnetwork is small enough to survive coordinate-wise trimming",
       "atlas_ids": [
-        "AML.T0018.000",
+        "AML.T0147.002",
         "AML.T0015"
       ]
     },
@@ -1936,7 +1936,7 @@
       "confirmed_by": [],
       "mechanism": "Boundary-adaptive perturbation stays inside FLTrust's trusted region while maximizing damage",
       "atlas_ids": [
-        "AML.T0018.000",
+        "AML.T0147.002",
         "AML.T0015"
       ]
     },
@@ -1949,7 +1949,7 @@
       "confirmed_by": [],
       "mechanism": "Anti-training initialization plus distance-aware scaling bypasses Byzantine defenses in semi-async FL",
       "atlas_ids": [
-        "AML.T0018.000",
+        "AML.T0147.002",
         "AML.T0031"
       ]
     }

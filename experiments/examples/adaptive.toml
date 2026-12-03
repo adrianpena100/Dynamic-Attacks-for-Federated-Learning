@@ -1,0 +1,33 @@
+# Tiny settings so the example finishes in a few minutes on a laptop (MNIST, 10 clients, 3 rounds). These numbers say
+# nothing about robustness: for real results raise rounds (30-100), clients (50-100) and use 3+ seeds.
+# Every setting is documented in pyproject.toml; per-defense settings are in pytorchexample/strategy_params.py.
+
+# Adaptive attacker: an epsilon-greedy bandit picks the attack each round; half of the malicious clients are replaced every
+# round (churn). More bandit settings: experiments/bandit-knobs.toml. Needs more rounds than 3 to learn anything: this
+# example only shows that the pieces work.
+#   ./run.sh experiments/examples/adaptive.toml
+[experiment]
+name = "example-adaptive"
+seeds = [1337]
+database = false
+
+[data]
+dataset = "ylecun/mnist"
+partitioner = "dirichlet"
+alpha = 0.5
+
+[model]
+name = "simple-cnn"
+
+[training]
+rounds = 4
+clients = 10
+
+[defense]
+name = "fedtrimmedavg"
+
+[attack]
+preset = "mab-churn"
+malicious_fraction = 0.3
+adaptive_epsilon = 0.3       # chance of trying a different attack each round
+adaptive_reward_source = "server"

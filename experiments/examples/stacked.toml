@@ -1,0 +1,32 @@
+# Tiny settings so the example finishes in a few minutes on a laptop (MNIST, 10 clients, 3 rounds). These numbers say
+# nothing about robustness: for real results raise rounds (30-100), clients (50-100) and use 3+ seeds.
+# Every setting is documented in pyproject.toml; per-defense settings are in pytorchexample/strategy_params.py.
+
+# Stacked (layered) attack: several attacks are applied together every round. List the components yourself (no default).
+# Limitations: alie and mean_shift REPLACE the whole update, so update-level attacks listed before them have no effect
+# (round_execution.csv says which); layering is not supported with attack mode "phase"; for adaptive attackers the
+# reward cannot be attributed to the single components. Presets: stacked-* in experiments/presets/attacks.toml.
+#   ./run.sh experiments/examples/stacked.toml
+[experiment]
+name = "example-stacked"
+seeds = [1337]
+database = false
+
+[data]
+dataset = "ylecun/mnist"
+partitioner = "dirichlet"
+alpha = 0.5
+
+[model]
+name = "simple-cnn"
+
+[training]
+rounds = 3
+clients = 10
+
+[defense]
+name = "fedmedian"
+
+[attack]
+preset = "stacked-noise-signflip"   # gaussian noise + sign flip
+malicious_fraction = 0.3

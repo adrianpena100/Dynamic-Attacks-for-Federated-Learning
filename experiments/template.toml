@@ -1,0 +1,130 @@
+# Experiment template. Copy this file, edit it, then run:
+#   ./run.sh experiments/my-experiment.toml --dry-run     (shows how many runs it will launch)
+#   ./run.sh experiments/my-experiment.toml
+#
+# RULE: write a single value for one setting, or a LIST to try several. Lists are combined, so
+#   3 defenses x 2 attacks x 3 seeds = 18 attacked runs
+#   3 defenses x 3 seeds             =  9 clean baseline runs (added automatically)
+#   total                            = 27 runs
+# Every attacked run has a matching clean baseline (same data, model, defense and seed), so damage
+# is always measured against the right comparison.
+#
+# Anything not listed here can be set under [advanced.run_config] using the raw key names from
+# pyproject.toml. Names of attacks and their settings: experiments/presets/attacks.toml.
+# Default settings per defense: experiments/presets/defenses.toml.
+
+[experiment]
+name = "my-experiment"
+# seeds: use 3 or more seeds before drawing conclusions
+seeds = [1337]
+# baselines: add a clean run per defense/seed (keep this true to measure damage)
+baselines = true
+# database: store results in the database (db/dynamic_fl.sqlite). false = logs only, or a path to your own .sqlite
+database = true
+# timeout_minutes: stop a run that hangs (0 = no limit); retries = 1 tries it once more
+# timeout_minutes = 30
+# png_graphs: true = also write the ~48 PNG charts per run (report.html already covers them)
+png_graphs = false
+# findings: compare with the literature knowledge base + ATLAS mapping (free). false = skip
+# findings = true
+# agent: true = PAID model analysis through nine read-only tools; needs ANTHROPIC_API_KEY and agent_model
+# agent = false
+# agent_model: model id for the agent ("" = the ANTHROPIC_MODEL environment variable). Without a key it is skipped
+# agent_model = ""
+# Each stage's status is written to stage_status.json; a failed stage never removes results (redo: --resume DIR --stages-only).
+# federation = "local-simulation-gpu"   # optional: a profile from pyproject.toml
+
+[data]
+# dataset: image, text, tabular and audio datasets are checked automatically
+dataset = "flwrlabs/femnist"
+# partitioner: iid | dirichlet | natural (natural = the dataset's own client split, e.g. FEMNIST writers)
+partitioner = "dirichlet"
+# alpha: dirichlet only: 0.5 = moderately non-IID, 0.1 = severe. Try [0.1, 0.5] to compare
+alpha = 0.5
+
+[model]
+# name: auto = what fits the data type; vision options: simple-cnn, resnet18
+name = "auto"
+
+[training]
+rounds = 30
+# clients: also sets the number of simulated clients
+clients = 100
+local_epochs = 1
+learning_rate = 0.1
+batch_size = 32
+# fraction_evaluate: share of clients that evaluate each round (smaller = faster)
+# fraction_evaluate = 0.1
+# max_central_eval_examples: cap on the server-side test set (0 = use all)
+# max_central_eval_examples = 5000
+
+[defense]
+# fedavg, fedmedian, fedtrimmedavg, krum, multikrum, bulyan, foolsgold, flram, mab-rfl, fltrust, ...
+name = ["fedmedian", "multikrum"]
+# Shared trust settings (only foolsgold, flram, mab-rfl and fltrust "framework" use them): defaults 1.0 / 0.0 / 0
+# trust_strength = 1.0   trust_min_weight = 0.0   trust_warmup_rounds = 0   trust_level = "full"  (legacy bundle: 1.0 / 0.0 / 3)
+# assumed_malicious_fraction: what krum / multikrum / bulyan ASSUME; unset = chosen for you, same for baseline and attacked runs
+# assumed_malicious_fraction = 0.25
+# fltrust_variant: or "faithful" (Cao et al. 2021); the two are not comparable
+# fltrust_variant = "framework"
+#
+# Settings of ONE defense go in its own table, so they never reach the others (names: pytorchexample/strategy_params.py):
+# [defense.overrides.multikrum]
+# assumed_malicious_fraction = 0.25
+# [defense.overrides.fedtrimmedavg]
+# trimmed_beta = 0.3
+# [defense.overrides.flram]
+# flram_min_score = 0.1
+# [defense.overrides.fedprox]
+# proximal_mu = 0.01
+
+[attack]
+# fixed-*  : one attack, same malicious clients every round
+# mab-*    : a bandit picks the attack each round (sticky / churn / random = how malicious clients are chosen)
+# "none" means no attack (clean runs only)
+preset = ["fixed-alie", "mab-churn"]
+malicious_fraction = 0.25
+# start_round: delayed onset: the attack begins at this round
+# start_round = 10
+
+# ---- Cohort scheduling: which clients are malicious, and when they change ----
+# (the preset sets a default; uncomment to override. Any list is swept.)
+# selection: sticky = same clients all run | churn = replace some each round | per_round_random
+# selection = "churn"
+# churn_fraction: churn: share of malicious clients replaced each round
+# churn_fraction = 0.5
+# churn_min_replace: churn: replace at least this many
+# churn_min_replace = 2
+# cooldown_rounds: churn: a replaced client stays out for this many rounds
+# cooldown_rounds = 2
+# sticky_rounds: sticky: rounds before the set may rotate (0 = never)
+# sticky_rounds = 5
+
+# ---- Bandit attacker (presets mab-*): how it learns ----
+# epsilon: exploration probability (a list sweeps it: one run per value)
+# epsilon = [0.05, 0.2, 0.5]
+# reward_source: "client" = what malicious clients observe | "server" = global test accuracy
+# reward_source = "client"
+# window: rewards averaged when ranking attacks
+# window = 5
+# patience: failures in a row before it is forced to switch
+# patience = 2
+# burn_in_rounds: initial rounds that pick at random
+# burn_in_rounds = 1
+# metric: feedback metric; goal = "minimize" | "below" (with target = 0.2)
+# metric = "accuracy"
+
+# ---- Which attacks the attacker may use, and how strong they are ----
+# arms: the bandit's choices (default: all six)
+# arms = ["sign_flip", "alie"]
+# arms: a list of lists sweeps arm sets
+# arms = [["alie"], ["alie", "sign_flip"]]
+# weights: like arms, with sampling weights (for weighted_random)
+# weights = { sign_flip = 1, alie = 3 }
+# params: strength of single attacks
+# params = { sign_flip = { alpha = 2.0 }, backdoor = { poison_rate = 0.3 } }
+# layering: stack several attacks per round: single | fixed | sample_k (see layers, layered_k)
+# layering = "fixed"
+
+# [advanced.run_config]
+# "trimmed-beta" = 0.3         # raw pyproject.toml key names; these override everything above

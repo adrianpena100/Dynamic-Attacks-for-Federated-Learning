@@ -1,0 +1,63 @@
+# DEMO experiment: small enough to run in a few minutes on a laptop (MNIST, 10 clients, 5 rounds).
+# It is a software demonstration, not evidence about robustness: 5 rounds and 10 clients are far too small.
+#
+#   ./run.sh experiments/demo.toml --dry-run      show the 6 runs, run nothing
+#   DYNAMIC_FL_EXPERIMENTS_DIR=demo/runs ./run.sh experiments/demo.toml --yes
+#
+# 2 defenses x (1 clean baseline + 2 attacks: a fixed ALIE attacker and the adaptive bandit attacker) = 6 runs.
+
+[experiment]
+name = "demo"
+seeds = [1337]
+# database: an isolated scratch database, NOT db/dynamic_fl.sqlite
+database = "demo/demo.sqlite"
+timeout_minutes = 15
+retries = 0
+
+[data]
+# dataset: cached locally
+dataset = "ylecun/mnist"
+# partitioner: non-IID label skew
+partitioner = "dirichlet"
+# alpha: moderate skew
+alpha = 0.5
+
+[model]
+# name: small CNN
+name = "simple-cnn"
+
+[training]
+rounds = 5
+# clients: all 10 take part each round (fraction_train defaults to 1.0)
+clients = 10
+local_epochs = 1
+learning_rate = 0.05
+batch_size = 32
+
+[defense]
+# name: robust aggregation (selection) and trust-weighted aggregation
+name = ["multikrum", "flram"]
+# trust_strength: shared trust layer, used by flram (multikrum ignores it)
+trust_strength = 1.0
+trust_warmup_rounds = 0
+
+[defense.overrides.multikrum]
+# assumed_malicious_fraction: what MultiKrum ASSUMES; the attack's real size is below
+assumed_malicious_fraction = 0.3
+
+[defense.overrides.flram]
+# flram_min_score: FLRAM's own setting
+flram_min_score = 0.1
+
+[attack]
+# preset: fixed ALIE every round | bandit chooses the attack each round
+preset = ["fixed-alie", "mab-churn"]
+# malicious_fraction: 3 of 10 clients per round are malicious
+malicious_fraction = 0.3
+# selection: the malicious cohort changes: half of it is replaced every round
+selection = "churn"
+churn_fraction = 0.5
+# adaptive_reward_source: bandit feedback: what its own malicious clients observe
+adaptive_reward_source = "client"
+# adaptive_epsilon: chance of trying a different attack
+adaptive_epsilon = 0.3

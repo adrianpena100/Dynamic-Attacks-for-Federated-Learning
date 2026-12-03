@@ -10,13 +10,17 @@ Usage:
 import csv
 import json
 import math
+import os
 import sqlite3
 import sys
+import time
 import uuid
 from pathlib import Path
 
 DB_DIR = Path(__file__).parent
-DB_PATH = DB_DIR / "dynamic_fl.sqlite"
+# DYNAMIC_FL_DB points the whole pipeline at another database file (used by tests and by people
+# who want their own database instead of the shared one).
+DB_PATH = Path(os.environ.get("DYNAMIC_FL_DB") or DB_DIR / "dynamic_fl.sqlite")
 SCHEMA_PATH = DB_DIR / "schema.sql"
 
 KNOWN_RUN_COLUMNS = {
@@ -68,11 +72,29 @@ def _safe_int(v):
         return None
 
 
+CORRUPT_ROWS: list = []        # (file, line, reason) for rows skipped since the last reset; reported per run, never silent
+_ROUND_OPTIONAL = {"runtime_warnings.csv"}    # these files may legitimately have an empty round
+
+
 def _read_csv(path):
+    """Read a CSV into dicts. Structurally broken rows (wrong field count, unreadable round) are skipped AND recorded
+    in CORRUPT_ROWS so the caller can report them."""
     if not path.exists():
         return []
+    out = []
     with open(path, newline="", encoding="utf-8") as f:
-        return list(csv.DictReader(f))
+        reader = csv.DictReader(f)
+        has_round = "round" in (reader.fieldnames or []) and path.name not in _ROUND_OPTIONAL
+        for row in reader:
+            if None in row:
+                CORRUPT_ROWS.append((path.name, reader.line_num, "more fields than the header"))
+            elif any(v is None for v in row.values()):
+                CORRUPT_ROWS.append((path.name, reader.line_num, "fewer fields than the header"))
+            elif has_round and _safe_int(row.get("round")) is None:
+                CORRUPT_ROWS.append((path.name, reader.line_num, f"round {row.get('round')!r} is not a number"))
+            else:
+                out.append(row)
+    return out
 
 
 def _infer_modality(dataset, resolved_config):
@@ -91,6 +113,13 @@ def _infer_modality(dataset, resolved_config):
     return "vision"
 
 
+def _sync_knowledge_base(conn):
+    """Make sure the ATLAS / literature tables exist and match db/known_vulnerabilities.json."""
+    sys.path.insert(0, str(DB_DIR))
+    import kb_loader
+    kb_loader.sync_kb(conn)
+
+
 def _ensure_db(db_path):
     db_path = Path(db_path)
     if not db_path.exists():
@@ -100,6 +129,7 @@ def _ensure_db(db_path):
             conn.executescript(f.read())
         conn.commit()
         print(f"  Created new database: {db_path}")
+        _sync_knowledge_base(conn)
         return conn
     conn = sqlite3.connect(str(db_path))
     conn.execute("PRAGMA foreign_keys = ON")
@@ -121,7 +151,23 @@ def _ensure_db(db_path):
     except sqlite3.OperationalError:
         conn.execute("ALTER TABLE runs ADD COLUMN adaptive_reward_source TEXT DEFAULT 'server'")
         conn.commit()
+    try:
+        conn.execute("SELECT status_reason FROM runs LIMIT 0")
+    except sqlite3.OperationalError:
+        conn.execute("ALTER TABLE runs ADD COLUMN status_reason TEXT")
+        conn.commit()
+    _apply_additive_block(conn)
+    _sync_knowledge_base(conn)
     return conn
+
+
+def _apply_additive_block(conn):
+    """Create tables added after the first schema version. They use IF NOT EXISTS, so this is safe to repeat."""
+    text = Path(SCHEMA_PATH).read_text(encoding="utf-8")
+    marker = "-- ADDITIVE BLOCK (idempotent)"
+    if marker in text:
+        conn.executescript(text[text.index(marker):].split("\n", 1)[1])
+        conn.commit()
 
 
 def _run_already_ingested(conn, run_folder):
@@ -441,10 +487,10 @@ def _ingest_defense_selection(conn, run_id, summaries_dir, client_map,
         if strategy == "-" or not strategy:
             continue
 
+        # Only client NUMBERS (stable, small) are stored. Raw node ids are random 64-bit values that differ
+        # between runs and do not fit an SQLite INTEGER, so they are never used as a fallback (older runs
+        # without numbers simply contribute no per-client rows).
         selected_ids_str = row.get("selected_client_numbers", "")
-        if not selected_ids_str:
-            selected_ids_str = row.get("selected_client_ids", "")
-
         if not selected_ids_str:
             continue
 
@@ -562,6 +608,173 @@ def _observed_malicious_activity(run_dir: Path):
 # ---------------------------------------------------------------------------
 # Ingest one run
 # ---------------------------------------------------------------------------
+
+# ---------------------------------------------------------------------------
+# Per-client metrics (metrics/per_client_metrics.json)
+# ---------------------------------------------------------------------------
+def _ingest_client_metrics_json(conn, run_dir, run_id):
+    """Fill client_metrics from per_client_metrics.json. Returns (rows inserted, series skipped as unmappable).
+
+    The two groups use different id spaces: `evaluate_client` is keyed by the Flower node id, `train_client` by the
+    data partition id. Both are mapped to client_number (partition + 1) with summaries/client_identity_map.csv. If that
+    file is missing (older runs), node ids are mapped with client_number_map.csv and partition keys are NOT guessed:
+    those series are counted as skipped instead of being stored under a possibly wrong client.
+    """
+    path = run_dir / "metrics" / "per_client_metrics.json"
+    if not path.exists():
+        return 0, 0
+    with open(path, encoding="utf-8") as f:
+        doc = json.load(f)
+    node_to_number = {}
+    have_identity = False
+    ident = run_dir / "summaries" / "client_identity_map.csv"
+    if ident.exists():
+        have_identity = True
+        for r in _read_csv(ident):
+            n = _safe_int(r.get("client_number"))
+            if n is not None:
+                node_to_number[str(r.get("node_id"))] = n
+    else:
+        cmap = run_dir / "summaries" / "client_number_map.csv"
+        for r in _read_csv(cmap):
+            n = _safe_int(r.get("client_number"))
+            if n is not None:
+                node_to_number[str(r.get("src_node_id"))] = n
+    rows, skipped = [], 0
+    for group, by_client in (doc or {}).items():
+        for key, metrics in (by_client or {}).items():
+            if group == "evaluate_client":
+                number = node_to_number.get(str(key))
+            elif group == "train_client" and have_identity:
+                part = _safe_int(key)
+                number = None if part is None else part + 1
+            else:
+                number = None
+            if number is None:
+                skipped += 1
+                continue
+            for metric, series in (metrics or {}).items():
+                for rnd, val in series:
+                    rows.append((run_id, int(rnd), int(number), f"{group}.{metric}", _safe_float(val)))
+    if rows:
+        conn.executemany("INSERT OR IGNORE INTO client_metrics VALUES (?,?,?,?,?)", rows)
+    return len(rows), skipped
+
+
+# ---------------------------------------------------------------------------
+# Provenance and the other per-run files added during remediation
+# ---------------------------------------------------------------------------
+def _nullable(v):
+    """CSV cell -> float or None (empty means undefined, never 0)."""
+    return _safe_float(v) if v not in (None, "") else None
+
+
+def _ingest_provenance(conn, run_dir, run_id):
+    path = run_dir / "summaries" / "effective_config.json"
+    if not path.exists():
+        return 0
+    with open(path, encoding="utf-8") as f:
+        doc = json.load(f)
+    res, env, prot = doc.get("resolved", {}), doc.get("environment", {}), doc.get("protocols", {})
+    ev, trust = res.get("evaluation", {}) or {}, res.get("trust", {}) or {}
+    git = env.get("git", {}) or {}
+    conn.execute(
+        "INSERT OR REPLACE INTO run_provenance VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (run_id, json.dumps(doc, sort_keys=True), git.get("commit"),
+         None if git.get("dirty") is None else int(bool(git["dirty"])),
+         ev.get("eval_protocol"),
+         None if "eval_overlaps_client_training_data" not in ev else int(bool(ev["eval_overlaps_client_training_data"])),
+         prot.get("backdoor_asr"), res.get("defense_assumed_malicious_nodes"), res.get("actual_malicious_nodes_per_round"),
+         res.get("defense_assumed_malicious_source"), trust.get("strength"), trust.get("min_weight"),
+         trust.get("warmup_rounds")))
+    return 1
+
+
+def _ingest_run_files(conn, run_dir, run_id):
+    """Ingest the per-run CSVs added in the remediation. Returns {table: rows}.
+
+    Rows skipped because they are corrupt are counted in the result as 'corrupt_rows_skipped' and stored as
+    runtime_warnings rows (kind 'ingest_corrupt_row'), so a damaged artifact is visible in the database."""
+    del CORRUPT_ROWS[:]
+    s = run_dir / "summaries"
+    counts = {}
+
+    rows = [(run_id, str(r.get("node_id")), _safe_int(r.get("partition_id")), _safe_int(r.get("client_number")))
+            for r in _read_csv(s / "client_identity_map.csv")]
+    conn.executemany("INSERT OR IGNORE INTO client_identity VALUES (?,?,?,?)", rows)
+    counts["client_identity"] = len(rows)
+
+    rows = [(run_id, _safe_int(r.get("round")), _safe_int(r.get("num_selected")), _safe_int(r.get("num_replies_ok")),
+             _safe_int(r.get("num_replies_error")), _safe_int(r.get("designated_malicious")),
+             _safe_int(r.get("participating_malicious")), _safe_int(r.get("executed")), _safe_int(r.get("failed")),
+             r.get("skipped_reasons") or None, r.get("layers_scheduled") or None, r.get("update_layers_applied") or None,
+             r.get("update_layers_overwritten") or None, r.get("executed_label_flip") or None,
+             r.get("executed_backdoor") or None, r.get("round_status") or None) for r in _read_csv(s / "round_execution.csv") if _safe_int(r.get("round")) is not None]
+    conn.executemany("INSERT OR IGNORE INTO round_execution VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+    counts["round_execution"] = len(rows)
+
+    rows = [(run_id, i, _safe_int(r.get("round")), r.get("kind"), r.get("message"))
+            for i, r in enumerate(_read_csv(s / "runtime_warnings.csv"))]
+    conn.executemany("INSERT OR IGNORE INTO runtime_warnings VALUES (?,?,?,?,?)", rows)
+    counts["runtime_warnings"] = len(rows)
+
+    rows = [(run_id, _safe_int(r.get("round")), r.get("attack_used"), r.get("source"), r.get("metric"),
+             _nullable(r.get("previous")), _nullable(r.get("current")), _nullable(r.get("reward")),
+             _safe_int(r.get("observed")), r.get("reason"))
+            for r in _read_csv(s / "adaptive_reward_observations.csv") if _safe_int(r.get("round")) is not None]
+    conn.executemany("INSERT OR IGNORE INTO adaptive_reward_observations VALUES (?,?,?,?,?,?,?,?,?,?)", rows)
+    counts["adaptive_reward_observations"] = len(rows)
+
+    rows = [(run_id, _safe_int(r.get("round")), r.get("defense"), r.get("stage"), r.get("ground_truth"),
+             _safe_int(r.get("tp")), _safe_int(r.get("fp")), _safe_int(r.get("tn")), _safe_int(r.get("fn")),
+             _nullable(r.get("precision")), _nullable(r.get("recall")), _nullable(r.get("false_positive_rate")),
+             _nullable(r.get("f1"))) for r in _read_csv(s / "defense_detection_by_round.csv")
+            if _safe_int(r.get("round")) is not None]
+    conn.executemany("INSERT OR IGNORE INTO defense_detection VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+    counts["defense_detection"] = len(rows)
+
+    rows = [(run_id, _safe_int(r.get("round")), r.get("defense"), r.get("ground_truth"), _safe_int(r.get("num_clients")),
+             _safe_int(r.get("num_malicious")), _nullable(r.get("malicious_weight_share")),
+             _nullable(r.get("malicious_count_share")), _nullable(r.get("malicious_influence_ratio")),
+             _nullable(r.get("derived_flag_ratio")), _safe_int(r.get("derived_tp")), _safe_int(r.get("derived_fp")),
+             _safe_int(r.get("derived_tn")), _safe_int(r.get("derived_fn")))
+            for r in _read_csv(s / "defense_weight_share_by_round.csv") if _safe_int(r.get("round")) is not None]
+    conn.executemany("INSERT OR IGNORE INTO defense_weight_share VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+    counts["defense_weight_share"] = len(rows)
+
+    rows = [(run_id, _safe_int(r.get("round")), _safe_int(r.get("true_class")), _safe_int(r.get("pred_class")),
+             _safe_int(r.get("count"))) for r in _read_csv(s / "confusion_matrix.csv")
+            if _safe_int(r.get("round")) is not None]
+    conn.executemany("INSERT OR IGNORE INTO confusion_matrix VALUES (?,?,?,?,?)", rows)
+    counts["confusion_matrix"] = len(rows)
+
+    rows = [(run_id, r.get("metric"), _nullable(r.get("value"))) for r in _read_csv(Path(run_dir) / "metrics" / "evaluate_server_round0.csv")]
+    conn.executemany("INSERT OR IGNORE INTO round0_evaluation VALUES (?,?,?)", rows)
+    counts["round0_evaluation"] = len(rows)
+
+    if CORRUPT_ROWS:
+        warn = [(run_id, 100000 + i, None, "ingest_corrupt_row", f"{name} line {line}: {why} (row skipped)")
+                for i, (name, line, why) in enumerate(CORRUPT_ROWS)]
+        conn.executemany("INSERT OR IGNORE INTO runtime_warnings VALUES (?,?,?,?,?)", warn)
+        print(f"  WARNING {run_dir}: skipped {len(CORRUPT_ROWS)} corrupt CSV row(s); see runtime_warnings (kind ingest_corrupt_row)")
+    counts["corrupt_rows_skipped"] = len(CORRUPT_ROWS)
+    return counts
+
+
+def _sentinel_to_none(v):
+    """-1 in a run config means "not set" (see CLAUDE.md sentinel convention). The database stores NULL instead."""
+    return None if v is None or (isinstance(v, (int, float)) and float(v) == -1.0) or str(v).strip() in ("", "-1", "-1.0") else v
+
+
+def _run_status(n_server_rows, rounds_with_metrics, configured_rounds):
+    """Honest run status from artifacts. Returns (status, reason)."""
+    if n_server_rows == 0:
+        return "empty", "no server metrics in the run folder (the run did not produce results)"
+    if configured_rounds and rounds_with_metrics < configured_rounds:
+        return "partial", f"server metrics for {rounds_with_metrics} of {configured_rounds} configured rounds"
+    return "completed", None
+
+
 def _ingest_one_run(conn, run_dir, sweep_id, sweep_row=None):
     run_dir = Path(run_dir)
     meta_path = run_dir / "meta.json"
@@ -617,7 +830,7 @@ def _ingest_one_run(conn, run_dir, sweep_id, sweep_row=None):
     if is_baseline:
         attack_mode = None
 
-    model_arch = str(rc.get("model", "simple-cnn")).strip() or "simple-cnn"
+    model_arch = str(rc.get("model", "")).strip() or None
     modality = _infer_modality(dataset, rc)
     partitioner = str(rc.get("partitioner", "")).strip() or None
     dirichlet_alpha = _safe_float(rc.get("dirichlet-alpha"))
@@ -656,8 +869,7 @@ def _ingest_one_run(conn, run_dir, sweep_id, sweep_row=None):
             strategy, dataset, partitioner, dirichlet_alpha, is_iid,
             seed,
             _safe_int(rc.get("num-total-clients"))
-            or _safe_int(rc.get("num-clients"))
-            or 100,
+            or _safe_int(rc.get("num-clients")),          # NULL when the run did not record it (no invented default)
             _safe_int(rc.get("num-server-rounds")),
             _safe_float(rc.get("fraction-train")),
             _safe_int(rc.get("local-epochs")),
@@ -665,11 +877,11 @@ def _ingest_one_run(conn, run_dir, sweep_id, sweep_row=None):
             _safe_int(rc.get("batch-size")),
             is_baseline, attack_enabled,
             attack_mode, adaptive_reward_source, selection_mode, layering_mode,
-            _safe_float(rc.get("attack-churn-fraction")),
-            _safe_int(rc.get("attack-window-start-round")),
-            _safe_int(rc.get("attack-window-end-round")),
-            _safe_float(rc.get("attack-intensity-ramp-multiplier-end")),
-            _safe_float(rc.get("attack-malicious-fraction")),
+            _safe_float(_sentinel_to_none(rc.get("attack-churn-fraction"))),
+            _safe_int(_sentinel_to_none(rc.get("attack-window-start-round"))),
+            _safe_int(_sentinel_to_none(rc.get("attack-window-end-round"))),
+            _safe_float(_sentinel_to_none(rc.get("attack-intensity-ramp-multiplier-end"))),
+            _safe_float(_sentinel_to_none(rc.get("attack-malicious-fraction"))),
             model_arch, modality,
             "completed", timestamp,
         ),
@@ -693,6 +905,18 @@ def _ingest_one_run(conn, run_dir, sweep_id, sweep_row=None):
     if metrics_dir.exists():
         n_srv = _ingest_server_metrics(conn, run_id, metrics_dir)
         n_cli = _ingest_client_metrics(conn, run_id, metrics_dir)
+        n_cli_json, n_cli_skipped = _ingest_client_metrics_json(conn, run_dir, run_id)
+        n_cli += n_cli_json
+        if n_cli_skipped:
+            print(f"    NOTE: {n_cli_skipped} per-client series skipped (no client identity map in this older run)")
+
+    # Honest status from what was actually ingested (a folder without server metrics is not a completed run).
+    n_acc_rounds = conn.execute(
+        "SELECT COUNT(DISTINCT round) FROM round_metrics WHERE run_id=? AND metric_name='accuracy'", (run_id,)).fetchone()[0]
+    status, status_reason = _run_status(n_srv, n_acc_rounds, _safe_int(rc.get("num-server-rounds")))
+    conn.execute("UPDATE runs SET status=?, status_reason=? WHERE run_id=?", (status, status_reason, run_id))
+    if status != "completed":
+        print(f"    WARNING: run status is '{status}': {status_reason}")
 
     n_atk = 0
     n_layers = 0
@@ -715,6 +939,8 @@ def _ingest_one_run(conn, run_dir, sweep_id, sweep_row=None):
             conn, run_id, summaries_dir, client_fwd, attack_client_data
         )
         n_adaptive = _ingest_adaptive_scores(conn, run_id, summaries_dir)
+        _ingest_provenance(conn, run_dir, run_id)
+        _ingest_run_files(conn, run_dir, run_id)
 
     bl_tag = "baseline" if is_baseline else "attacked"
     print(
@@ -729,79 +955,101 @@ def _ingest_one_run(conn, run_dir, sweep_id, sweep_row=None):
 # Compute baseline comparisons
 # ---------------------------------------------------------------------------
 def _compute_baseline_comparisons(conn):
-    attacked = conn.execute(
-        "SELECT run_id, strategy, dataset, dirichlet_alpha, seed FROM runs WHERE is_baseline = 0"
-    ).fetchall()
-    baselines = conn.execute(
-        "SELECT run_id, strategy, dataset, dirichlet_alpha, seed FROM runs WHERE is_baseline = 1"
-    ).fetchall()
+    """Pair every attacked run with a clean baseline that differs ONLY in the attack.
 
-    bl_index = {}
-    for rid, strat, ds, alpha, seed in baselines:
-        key = (strat, ds, alpha, seed)
-        bl_index[key] = rid
+    Matched on: defense, dataset, partitioner, alpha, seed, client count, rounds, model, training settings and, for runs
+    that recorded them (run_provenance): evaluation protocol, backdoor-ASR protocol, the defense's assumed malicious
+    count and the trust settings. None matches None, so two older runs without provenance still pair, but an old
+    baseline never pairs with a new attacked run (their protocols are not comparable).
+    Only runs with status 'completed' are paired. Pairs that would match except for the defense assumption are NOT
+    paired; they are printed so the mismatch is visible (audit H10).
+    """
+    base_cols = ("r.run_id, r.strategy, r.dataset, r.partitioner, r.dirichlet_alpha, r.seed, r.num_clients, r.num_rounds, "
+                 "r.model_architecture, r.local_epochs, r.learning_rate, r.batch_size, r.fraction_train")
+    prov_cols = ("p.eval_protocol, p.backdoor_asr_protocol, p.trust_strength, p.trust_min_weight, p.trust_warmup_rounds")
+    assume_col = "p.defense_assumed_malicious"
+    q = (f"SELECT {base_cols}, {prov_cols}, {assume_col}, r.sweep_id FROM runs r "
+         "LEFT JOIN run_provenance p ON p.run_id = r.run_id WHERE r.is_baseline = {b} AND r.status = 'completed'")
+    attacked = conn.execute(q.format(b=0)).fetchall()
+    baselines = conn.execute(q.format(b=1)).fetchall()
+    n_base, n_prov = 13, 5                       # key = settings columns + provenance columns; then assumed count; then sweep
+
+    ASSUMPTION_DEFENSES = {"krum", "multikrum", "bulyan"}      # only these size themselves from the assumed malicious count
+
+    def split(row):
+        assumed = row[n_base + n_prov] if str(row[1]).lower() in ASSUMPTION_DEFENSES else None
+        return row[1:n_base + n_prov], assumed, row[-1]
+
+    bl_same_sweep, bl_any, bl_loose = {}, {}, {}
+    for row in baselines:
+        key, assumed, sweep = split(row)
+        bl_same_sweep[(sweep, key, assumed)] = row[0]
+        bl_any[(key, assumed)] = row[0]
+        bl_loose[key] = (row[0], assumed)
+
+    pairs = []                                   # (attacked_id, baseline_id, strategy, key)
+    for row in attacked:
+        key, assumed, sweep = split(row)
+        bl_id = bl_same_sweep.get((sweep, key, assumed)) or bl_any.get((key, assumed))
+        if bl_id is None:
+            if key in bl_loose:
+                print(f"  NOT PAIRED {row[0]}: a baseline exists but the defense assumption differs "
+                      f"(attacked assumes {assumed}, baseline assumes {bl_loose[key][1]}). Set defense-assumed-malicious-fraction "
+                      f"explicitly so both runs use the same defense.")
+            continue
+        if conn.execute("SELECT 1 FROM baseline_comparisons WHERE attacked_run_id = ?", (row[0],)).fetchone():
+            continue                             # one comparison per attacked run
+        pairs.append((row[0], bl_id, row[1], key))
+
+    # number of distinct seeds per setting (everything except the seed, which is key index 4)
+    seeds_by_setting = {}
+    for atk_id, bl_id, strat, key in pairs:
+        seeds_by_setting.setdefault(key[:4] + key[5:], set()).add(key[4])
+    conn.execute("SELECT 1")                     # keep the cursor simple
+
+    def _final(run_id, metric):
+        r = conn.execute("SELECT metric_value FROM round_metrics WHERE run_id=? AND metric_name=? ORDER BY round DESC LIMIT 1",
+                         (run_id, metric)).fetchone()
+        return r[0] if r else None
+
+    def _drop(a, b):
+        return round(a - b, 6) if a is not None and b is not None else None
+
+    def _ratio(num, den):
+        return round(num / den, 6) if num is not None and den and den > 0 else None
+
+    def _recovery(run_id):
+        """DERIVED: accuracy rose >= 5 pp from its minimum, and that minimum was before the last round. NULL if < 4 rounds."""
+        series = conn.execute("SELECT round, metric_value FROM round_metrics WHERE run_id=? AND metric_name='accuracy' "
+                              "AND metric_value IS NOT NULL ORDER BY round", (run_id,)).fetchall()
+        if len(series) < 4:
+            return None
+        low_round, low = min(series, key=lambda t: t[1])
+        return 1 if (low_round < series[-1][0] and series[-1][1] - low >= 0.05) else 0
 
     count = 0
-    for atk_id, strat, ds, alpha, seed in attacked:
-        bl_id = bl_index.get((strat, ds, alpha, seed))
-        if bl_id is None:
-            continue
-
-        already = conn.execute(
-            "SELECT 1 FROM baseline_comparisons WHERE attacked_run_id = ? AND baseline_run_id = ?",
-            (atk_id, bl_id),
-        ).fetchone()
-        if already:
-            continue
-
-        def _get_final(run_id, metric):
-            row = conn.execute(
-                """SELECT metric_value FROM round_metrics
-                   WHERE run_id=? AND metric_name=?
-                   ORDER BY round DESC LIMIT 1""",
-                (run_id, metric),
-            ).fetchone()
-            return row[0] if row else None
-
-        bl_acc = _get_final(bl_id, "accuracy")
-        atk_acc = _get_final(atk_id, "accuracy")
-        bl_f1m = _get_final(bl_id, "f1_macro")
-        atk_f1m = _get_final(atk_id, "f1_macro")
-        bl_f1w = _get_final(bl_id, "f1_weighted")
-        atk_f1w = _get_final(atk_id, "f1_weighted")
-        bl_asr = _get_final(bl_id, "backdoor_asr")
-        atk_asr = _get_final(atk_id, "backdoor_asr")
-        bl_loss = _get_final(bl_id, "loss")
-        atk_loss = _get_final(atk_id, "loss")
-
-        def _drop(a, b):
-            return round(a - b, 6) if a is not None and b is not None else None
-
-        def _ratio(num, den):
-            return round(num / den, 6) if num is not None and den and den > 0 else None
-
-        acc_drop = _drop(bl_acc, atk_acc)
-        acc_ret = _ratio(atk_acc, bl_acc)
-        collapse = 1 if atk_acc is not None and atk_acc < 0.05 else 0
-
+    for atk_id, bl_id, strat, key in pairs:
+        bl_acc, atk_acc = _final(bl_id, "accuracy"), _final(atk_id, "accuracy")
+        bl_f1m, atk_f1m = _final(bl_id, "f1_macro"), _final(atk_id, "f1_macro")
+        bl_f1w, atk_f1w = _final(bl_id, "f1_weighted"), _final(atk_id, "f1_weighted")
+        bl_asr, atk_asr = _final(bl_id, "backdoor_asr"), _final(atk_id, "backdoor_asr")
+        bl_loss, atk_loss = _final(bl_id, "loss"), _final(atk_id, "loss")
+        n_seeds = len(seeds_by_setting[key[:4] + key[5:]])
         conn.execute(
             """INSERT OR IGNORE INTO baseline_comparisons VALUES
                (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 f"cmp_{_uid()}", atk_id, bl_id, strat,
-                bl_acc, atk_acc, acc_drop, acc_ret,
+                bl_acc, atk_acc, _drop(bl_acc, atk_acc), _ratio(atk_acc, bl_acc),
                 bl_f1m, atk_f1m, _drop(bl_f1m, atk_f1m),
                 bl_f1w, atk_f1w, _drop(bl_f1w, atk_f1w),
-                bl_asr, atk_asr,
-                _drop(atk_asr, bl_asr) if atk_asr is not None and bl_asr is not None else None,
-                bl_loss, atk_loss,
-                _drop(atk_loss, bl_loss) if atk_loss is not None and bl_loss is not None else None,
-                collapse, 0,
-                1, 1, 0, 1,
+                bl_asr, atk_asr, _drop(atk_asr, bl_asr),
+                bl_loss, atk_loss, _drop(atk_loss, bl_loss),
+                1 if atk_acc is not None and atk_acc < 0.05 else 0, _recovery(atk_id),
+                1, n_seeds, 1 if n_seeds >= 3 else 0, 0 if n_seeds >= 3 else 1,
             ),
         )
         count += 1
-
     return count
 
 
@@ -873,6 +1121,60 @@ def ingest_sweep(sweep_dir, db_path=None):
 
 
 # ---------------------------------------------------------------------------
+# Ingest an experiment folder written by scripts/run_experiment.py
+# (logs/experiments/<name>__<time>/ with runs.csv, experiment.toml, one folder per run)
+# ---------------------------------------------------------------------------
+def ingest_experiment(exp_dir, db_path=None):
+    """Ingest every finished run of an experiment. Safe to run twice: finished runs are skipped.
+
+    Returns the list of run_ids that were newly added.
+    """
+    exp_dir = Path(exp_dir)
+    db_path = Path(db_path or DB_PATH)
+    rows = _read_csv(exp_dir / "runs.csv")
+    ok = [r for r in rows if r.get("status") == "ok" and r.get("folder")]
+
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = _ensure_db(db_path)
+    name = exp_dir.name
+    existing = conn.execute("SELECT sweep_id FROM sweeps WHERE sweep_name = ?", (name,)).fetchone()
+    if existing:
+        sweep_id = existing[0]
+    else:
+        sweep_id = f"sweep_{_uid()}"
+        conn.execute(
+            "INSERT INTO sweeps VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            (sweep_id, name, time.strftime("%Y-%m-%dT%H:%M:%S"), None, None, None,
+             str(exp_dir / "experiment.toml"), 0, "", "", "experiment mode"),
+        )
+
+    print(f"\nIngesting experiment: {name} ({len(ok)} finished runs)")
+    new_ids = []
+    for r in ok:
+        run_dir = exp_dir / r["folder"]
+        if not run_dir.is_dir():
+            print(f"  SKIP {r['folder']} (folder missing)")
+            continue
+        rid = _ingest_one_run(conn, run_dir, sweep_id, {"label": r["label"], "seed": r["seed"]})
+        if rid:
+            new_ids.append(rid)
+
+    stats = conn.execute(
+        "SELECT dataset, partitioner, dirichlet_alpha, group_concat(distinct strategy), group_concat(distinct seed), count(*) "
+        "FROM runs WHERE sweep_id = ?", (sweep_id,)).fetchone()
+    conn.execute(
+        "UPDATE sweeps SET dataset=?, partitioner=?, dirichlet_alpha=?, strategies=?, seeds=?, num_runs=? WHERE sweep_id=?",
+        (stats[0], stats[1], stats[2], stats[3], stats[4], stats[5], sweep_id),
+    )
+    n_cmp = _compute_baseline_comparisons(conn)
+    print(f"  Computed {n_cmp} baseline comparison(s)")
+    conn.commit()
+    conn.close()
+    print(f"  Done. {len(new_ids)} new run(s) added to {db_path}")
+    return new_ids
+
+
+# ---------------------------------------------------------------------------
 # Ingest a standalone run (not in a sweep)
 # ---------------------------------------------------------------------------
 def ingest_standalone_run(run_dir, db_path=None):
@@ -926,7 +1228,9 @@ def main():
             print(f"SKIP: {p} does not exist")
             continue
 
-        if (p / "sweep_settings.csv").exists():
+        if (p / "runs.csv").exists() and (p / "experiment.toml").exists():
+            total += len(ingest_experiment(p))
+        elif (p / "sweep_settings.csv").exists():
             total += ingest_sweep(p)
         elif (p / "meta.json").exists():
             total += ingest_standalone_run(p)

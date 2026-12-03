@@ -1,0 +1,37 @@
+# Cohort scheduling: does it matter HOW the attacker's clients are chosen?
+# One fixed attack (ALIE), three ways of choosing the malicious clients each round:
+#   sticky = the same clients all run | churn = some are replaced every round | per_round_random = a fresh set each round
+# 1 defense x 3 schedules + 1 clean baseline = 4 short runs (a few minutes). 3 rounds and 10 clients are far too
+# small to conclude anything: this file shows HOW to run the comparison. Raise rounds / clients / seeds for real use.
+#
+#   ./run.sh experiments/cohort-scheduling.toml --dry-run
+#   ./run.sh experiments/cohort-scheduling.toml
+
+[experiment]
+name = "cohort-scheduling"
+seeds = [1337]                 # use 3 or more seeds before drawing conclusions
+database = false               # true = also store results in db/dynamic_fl.sqlite
+timeout_minutes = 10          # stop a run that hangs instead of waiting forever (0 = no limit)
+retries = 1                    # try a failed or timed-out run once more
+
+[data]
+dataset = "ylecun/mnist"
+partitioner = "dirichlet"
+alpha = 0.5
+
+[model]
+name = "simple-cnn"
+
+[training]
+rounds = 3
+clients = 10
+
+[defense]
+name = "fedmedian"
+
+[attack]
+preset = "fixed-alie"
+malicious_fraction = 0.3
+selection = ["sticky", "churn", "per_round_random"]   # the list is the sweep
+churn_fraction = 0.5           # only used by "churn": share of malicious clients replaced each round
+# cooldown_rounds = 2          # only used by "churn": a replaced client sits out this many rounds

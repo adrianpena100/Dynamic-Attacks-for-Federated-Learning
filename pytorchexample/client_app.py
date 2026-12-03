@@ -4,15 +4,35 @@ import random
 
 import numpy as np
 import torch
-from flwr.app import ArrayRecord, Context, Message, MetricRecord, RecordDict
+from flwr.app import ArrayRecord, ConfigRecord, Context, Message, MetricRecord, RecordDict
 from flwr.clientapp import ClientApp
 
-from pytorchexample.task import get_task_from_run_config, load_data
+from pytorchexample.task import femnist_heldout_fraction, get_task_from_run_config, load_data
 from pytorchexample.task import test as test_fn
 from pytorchexample.task import train as train_fn
 
 # Flower ClientApp
 app = ClientApp()
+
+
+def _proximal_mu(msg: Message) -> float:
+    """FedProx sends its proximal term weight in the train config under "proximal-mu"; other strategies send nothing."""
+    cfg = msg.content["config"]
+    return float(cfg["proximal-mu"]) if "proximal-mu" in cfg else 0.0
+
+
+@app.query()
+def query(msg: Message, context: Context):
+    """Identity handshake (audit H8): tell the server which data partition this node serves.
+
+    Flower node ids change from run to run; the partition id does not. The server uses it to key
+    malicious cohorts, seeds and client numbers on a stable logical identity.
+    """
+    ident = ConfigRecord({
+        "partition-id": int(context.node_config["partition-id"]),
+        "num-partitions": int(context.node_config["num-partitions"]),
+    })
+    return Message(content=RecordDict({"identity": ident}), reply_to=msg)
 
 
 @app.train()
@@ -38,7 +58,7 @@ def train(msg: Message, context: Context):
     batch_size = context.run_config["batch-size"]
     partitioner: str = str(context.run_config.get("partitioner", "iid"))
     dirichlet_alpha: float = float(context.run_config.get("dirichlet-alpha", 0.5))
-    data_seed: int = int(context.run_config.get("data-seed", 42) or 42)
+    data_seed: int = int(context.run_config.get("data-seed", 42))
 
     dataset_modality: str = str(context.run_config.get("dataset-modality", "auto"))
     train_split: str = str(context.run_config.get("dataset-train-split", "train"))
@@ -73,6 +93,7 @@ def train(msg: Message, context: Context):
         data_seed=data_seed,
         max_train_examples=max_train_examples,
         max_val_examples=max_val_examples,
+        heldout_writer_fraction=femnist_heldout_fraction(dict(context.run_config)),
     )
 
     # Call the training function
@@ -180,7 +201,7 @@ def train(msg: Message, context: Context):
         "backdoor_poison_rate": float(_cfg_get(cfg, "backdoor_poison_rate", 0.0) or 0.0),
         "backdoor_target_label": int(_cfg_get(cfg, "backdoor_target_label", 0) or 0),
         "backdoor_trigger_type": str(_cfg_get(cfg, "backdoor_trigger_type", "patch") or "patch"),
-        "backdoor_patch_size": int(_cfg_get(cfg, "backdoor_patch_size", 4) or 4),
+        "backdoor_patch_size": int(_cfg_get(cfg, "backdoor_patch_size", 4)),
         "backdoor_blend_alpha": float(_cfg_get(cfg, "backdoor_blend_alpha", 0.0) or 0.0),
     }
 
@@ -191,6 +212,7 @@ def train(msg: Message, context: Context):
         msg.content["config"]["lr"],
         device,
         attack=attack_instruction,
+        proximal_mu=_proximal_mu(msg),
     )
 
     if bool(context.run_config.get("emit-client-metrics", False)):
@@ -254,7 +276,7 @@ def evaluate(msg: Message, context: Context):
     batch_size = context.run_config["batch-size"]
     partitioner: str = str(context.run_config.get("partitioner", "iid"))
     dirichlet_alpha: float = float(context.run_config.get("dirichlet-alpha", 0.5))
-    data_seed: int = int(context.run_config.get("data-seed", 42) or 42)
+    data_seed: int = int(context.run_config.get("data-seed", 42))
 
     dataset_modality: str = str(context.run_config.get("dataset-modality", "auto"))
     train_split: str = str(context.run_config.get("dataset-train-split", "train"))
@@ -289,6 +311,7 @@ def evaluate(msg: Message, context: Context):
         data_seed=data_seed,
         max_train_examples=max_train_examples,
         max_val_examples=max_val_examples,
+        heldout_writer_fraction=femnist_heldout_fraction(dict(context.run_config)),
     )
 
     # Call the evaluation function

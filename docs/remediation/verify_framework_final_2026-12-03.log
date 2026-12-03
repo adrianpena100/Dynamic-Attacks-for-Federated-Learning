@@ -1,0 +1,64 @@
+[PASS           ] static.compile                       all source files compile  [0s]
+[PASS           ] static.pyproject_and_examples        pyproject.toml parses; every shipped experiment and example file builds a plan  [0s]
+  Created new database: /var/folders/b4/0123vj9s7379tj7cy8j96ys80000gn/T/dynamic_fl_verify_1c_akeor/schema_check.sqlite
+[PASS           ] static.schema_loads                  schema creates 30 tables on a scratch database  [0s]
+[PARTIAL        ] static.kb_atlas_audit                no failures, warnings: ['metadata_url', 'atlas_weak_links']  [0s]
+[PASS           ] components.unit_tests                558 passed in 33.64s  [35s]
+[PASS           ] config.pyproject_reference           117 declared settings: all read by code, defense defaults match strategy_params.py, trust defaults centralised  [0s]
+[PASS           ] strategies.initialize_all            30 names/aliases build an attack-capable strategy (fltrust in e2e.all_strategies); unknown name and fedprox without mu are errors  [2s]
+[PASS           ] strategies.overrides_reach_implementation 7 overridden settings arrive in the strategy objects  [0s]
+[PASS           ] modes.supported_and_unsupported      27 supported mode combinations load; 6 unsupported ones are rejected with a readable message  [0s]
+[PASS           ] config.per_defense_isolation_and_equivalence 6 standalone runs resolve exactly as inside the sweep; no setting leaks between defenses  [0s]
+[PASS           ] e2e.clean_fedavg                     1 run(s) finished, artifacts and effective config present  [35s]
+[PASS           ] e2e.fixed_attack                     1 run(s) finished, artifacts and effective config present  [36s]
+[PASS           ] e2e.adaptive_attack                  1 run(s) finished, artifacts and effective config present  [45s]
+[PASS           ] e2e.changing_cohort                  1 run(s) finished, artifacts and effective config present  [41s]
+[PASS           ] e2e.selection_defense                1 run(s) finished, artifacts and effective config present  [38s]
+[PASS           ] e2e.trust_defense                    1 run(s) finished, artifacts and effective config present  [37s]
+[PASS           ] e2e.small_sweep                      4 runs, 2 findings, single-seed findings labelled preliminary  [1878s]
+[PASS           ] e2e.stacked_layers                   1 run(s) finished, artifacts and effective config present  [50s]
+[PASS           ] e2e.fixed_logging_contents           1 run(s) finished, artifacts and effective config present  [41s]
+[PASS           ] e2e.per_defense_overrides            overrides reach their own defense only; trust settings recorded only for the trust defense  [107s]
+[PASS           ] e2e.femnist_default_protocol         FEMNIST default = heldout-writers-v1, fraction 0.1, source 'default', no overlap with training data  [124s]
+[PASS           ] e2e.all_strategies                   all 16 built-in strategies trained 2 rounds and logged evaluation  [558s]
+[PASS           ] e2e.backdoor_asr                     2 run(s) finished, artifacts and effective config present  [83s]
+  Created new database: /var/folders/b4/0123vj9s7379tj7cy8j96ys80000gn/T/dynamic_fl_verify_1c_akeor/asr.sqlite
+
+Ingesting experiment: v-backdoor__2026-12-03_03-42-12 (2 finished runs)
+  baseline fedavg         ylecun/mnist              srv=54 cli=70 atk=0 layers=0 cli_atk=0 trust=0 def=0 adaptive=0
+  attacked fedavg         ylecun/mnist              srv=66 cli=90 atk=3 layers=3 cli_atk=30 trust=0 def=0 adaptive=0
+  Computed 1 baseline comparison(s)
+  Done. 2 new run(s) added to /var/folders/b4/0123vj9s7379tj7cy8j96ys80000gn/T/dynamic_fl_verify_1c_akeor/asr.sqlite
+[PASS           ] integration.asr_consistency          ASR protocol, triggered / no-trigger / adjusted rates agree across files, report, index and database  [0s]
+  Created new database: /var/folders/b4/0123vj9s7379tj7cy8j96ys80000gn/T/dynamic_fl_verify_1c_akeor/logdb_stacked.sqlite
+
+Ingesting experiment: v-stacked__2026-12-03_03-27-33 (1 finished runs)
+  attacked fedmedian      ylecun/mnist              srv=66 cli=90 atk=3 layers=9 cli_atk=30 trust=0 def=0 adaptive=0
+  Computed 0 baseline comparison(s)
+  Done. 1 new run(s) added to /var/folders/b4/0123vj9s7379tj7cy8j96ys80000gn/T/dynamic_fl_verify_1c_akeor/logdb_stacked.sqlite
+  Created new database: /var/folders/b4/0123vj9s7379tj7cy8j96ys80000gn/T/dynamic_fl_verify_1c_akeor/logdb_fixed2.sqlite
+
+Ingesting experiment: v-fixed2__2026-12-03_03-28-22 (1 finished runs)
+  attacked fedavg         ylecun/mnist              srv=36 cli=60 atk=2 layers=2 cli_atk=20 trust=0 def=0 adaptive=0
+  Computed 0 baseline comparison(s)
+  Done. 1 new run(s) added to /var/folders/b4/0123vj9s7379tj7cy8j96ys80000gn/T/dynamic_fl_verify_1c_akeor/logdb_fixed2.sqlite
+[PASS           ] integration.logging_matches_database 2 experiment(s): execution records and accuracy in the database equal the artifacts  [0s]
+[PASS           ] integration.stage_status_and_agent_tools stage statuses recorded; all 9 agent tools return data scoped to this experiment (no model was called)  [0s]
+[PASS           ] integration.standalone_vs_sweep_effective_config the same defense/attack resolves to an identical effective configuration standalone and inside a sweep  [0s]
+[PASS           ] integration.post_run_analysis        post_run_analysis.py exit 0  [0s]
+  Created new database: /var/folders/b4/0123vj9s7379tj7cy8j96ys80000gn/T/dynamic_fl_verify_1c_akeor/verify_ingest.sqlite
+
+Ingesting experiment: v-sweep__2026-12-03_02-56-14 (4 finished runs)
+  baseline fedavg         ylecun/mnist              srv=36 cli=50 atk=0 layers=0 cli_atk=0 trust=0 def=0 adaptive=0
+  attacked fedavg         ylecun/mnist              srv=36 cli=60 atk=2 layers=2 cli_atk=20 trust=0 def=0 adaptive=0
+  baseline fedmedian      ylecun/mnist              srv=36 cli=50 atk=0 layers=0 cli_atk=0 trust=0 def=0 adaptive=0
+  attacked fedmedian      ylecun/mnist              srv=36 cli=60 atk=2 layers=2 cli_atk=20 trust=0 def=0 adaptive=0
+  Computed 2 baseline comparison(s)
+  Done. 4 new run(s) added to /var/folders/b4/0123vj9s7379tj7cy8j96ys80000gn/T/dynamic_fl_verify_1c_akeor/verify_ingest.sqlite
+[PASS           ] integration.database_ingest          4 runs, client metrics, provenance, 2 matched comparisons, FK clean  [0s]
+[PASS           ] integration.html_report              report.html present (21664 bytes)  [0s]
+[NOT APPLICABLE ] cuda.label_flip_and_training         no CUDA device on this machine; the CUDA label-flip fix (H5) is verified on CPU/MPS only  [0s]
+[SKIPPED        ] agent.live_model_call                live model calls are opt-in and paid; the agent loop is covered with a scripted fake provider in tests/test_agent_tools.py  [0s]
+[NOT IMPLEMENTED] methodology.multi_seed_replication   multi-seed confidence intervals are not computed by the framework yet (findings only count matched seeds)  [0s]
+
+Summary: NOT APPLICABLE 1, NOT IMPLEMENTED 1, PARTIAL 1, PASS 29, SKIPPED 1   (3109s)

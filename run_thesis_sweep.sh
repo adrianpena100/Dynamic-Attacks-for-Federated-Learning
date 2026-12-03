@@ -2,12 +2,10 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PYTHON_BIN="$ROOT_DIR/../myenv/bin/python"
 
-if [[ ! -x "$PYTHON_BIN" ]]; then
-  echo "Error: expected venv python at: $PYTHON_BIN" >&2
-  exit 1
-fi
+# Pick the Python interpreter (override with DYNAMIC_FL_PYTHON=/path/to/python).
+source "$ROOT_DIR/scripts/resolve_python.sh"
+resolve_python "$ROOT_DIR" || exit 1
 
 NAME="thesis_sweep"
 DATASET=""
@@ -16,7 +14,7 @@ DIRICHLET_ALPHA=""
 FEDERATION=""
 STRATEGY=""
 STRATEGIES="bulyan,multikrum,fedtrimmedavg,fedmedian,fltrust,foolsgold,flram,mab-rfl"
-SWEEPS_FILE="$ROOT_DIR/docs/thesis_sweeps.conf"
+SWEEPS_FILE="$ROOT_DIR/docs/vulnerability_pilot_once.conf"
 REPEATS=1
 SEEDS=""
 FROM_LABEL=""
@@ -26,6 +24,7 @@ ROUND_TIMEOUT=600
 INIT_TIMEOUT=600
 MAX_RETRIES=2
 AUTO_LLM_SWEEP_ANALYSIS=0
+INGEST_DB=0   # --ingest-db: store each finished strategy sweep in the results database (same ingester as ./run.sh)
 LLM_ANALYSIS_MODEL=""
 TRUST_LEVEL="full"
 LOG_BASE=""
@@ -67,13 +66,13 @@ normalize_strategy() {
 
 usage() {
   cat <<EOF
-Usage: ./run_thesis_sweep.sh [--name NAME] [--dataset DATASET] [--partitioner NAME] [--dirichlet-alpha VAL] [--federation NAME] [--strategy NAME] [--strategies CSV] [--sweeps-file PATH] [--repeats N] [--seeds CSV] [--from-label LABEL] [--stamp YYYY-mm-dd_HH-MM-SS] [--extra-config 'key=val ...'] [--round-timeout SECS] [--init-timeout SECS] [--max-retries N] [--trust-level weak|medium|full] [--llm-analysis] [--llm-model NAME]
+Usage: ./run_thesis_sweep.sh [--name NAME] [--dataset DATASET] [--partitioner NAME] [--dirichlet-alpha VAL] [--federation NAME] [--strategy NAME] [--strategies CSV] [--sweeps-file PATH] [--repeats N] [--seeds CSV] [--from-label LABEL] [--stamp YYYY-mm-dd_HH-MM-SS] [--extra-config 'key=val ...'] [--round-timeout SECS] [--init-timeout SECS] [--max-retries N] [--trust-level weak|medium|full] [--llm-analysis] [--llm-model NAME] [--ingest-db]
 
 Runs thesis sweeps sequentially across one or more strategies.
 
 Defaults:
-  --strategies bulyan,multikrum,fedtrimmedavg
-  --sweeps-file docs/thesis_sweeps.conf
+  --strategies bulyan,multikrum,fedtrimmedavg,fedmedian,fltrust,foolsgold,flram,mab-rfl
+  --sweeps-file docs/vulnerability_pilot_once.conf   (one attacked scenario; use docs/fixed_vs_mab_sweep.conf for the thesis sweep)
   --repeats 1
   --trust-level full   (weak=0.15/0.75, medium=0.6/0.3, full=1.0/0.0)
 
@@ -158,6 +157,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --llm-analysis)
       AUTO_LLM_SWEEP_ANALYSIS=1
+      shift 1
+      ;;
+    --ingest-db)
+      INGEST_DB=1
       shift 1
       ;;
     --llm-model)
@@ -737,6 +740,12 @@ for strategy_name in "${RUN_STRATEGIES[@]}"; do
     --settings-csv "$settings_csv" \
     --output "$SWEEP_ROOT/sweep_summary.txt"
   echo "Generated summary: $SWEEP_ROOT/sweep_summary.txt"
+
+  if [[ "$INGEST_DB" -eq 1 ]]; then
+    # A database problem never discards the logs. Retry later with: python db/ingest.py "$SWEEP_ROOT"
+    "$PYTHON_BIN" "$ROOT_DIR/db/ingest.py" "$SWEEP_ROOT" \
+      || echo "Warning: could not store $SWEEP_ROOT in the database. Logs are intact; retry: python db/ingest.py $SWEEP_ROOT" >&2
+  fi
 
   if [[ "$AUTO_LLM_SWEEP_ANALYSIS" -eq 1 ]]; then
     echo "Running LLM CSV analysis for: $SWEEP_ROOT"

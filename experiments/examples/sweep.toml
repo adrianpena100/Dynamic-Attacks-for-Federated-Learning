@@ -1,0 +1,35 @@
+# Tiny settings so the example finishes in a few minutes on a laptop (MNIST, 10 clients, 3 rounds). These numbers say
+# nothing about robustness: for real results raise rounds (30-100), clients (50-100) and use 3+ seeds.
+# Every setting is documented in pyproject.toml; per-defense settings are in pytorchexample/strategy_params.py.
+
+# A sweep: 2 defenses x 2 seeds x (1 clean baseline + 2 attacks) = 12 runs. A list anywhere in the file is a sweep axis
+# (here: defense name, seeds, attack preset). Each defense gets only its own settings from [defense.overrides.*].
+#   ./run.sh experiments/examples/sweep.toml --dry-run     # shows the 12 runs without running them
+#   ./run.sh experiments/examples/sweep.toml
+[experiment]
+name = "example-sweep"
+seeds = [1337, 2024]
+database = false
+retries = 1                 # a failed run is tried once more; its failed log is kept
+
+[data]
+dataset = "ylecun/mnist"
+partitioner = "dirichlet"
+alpha = 0.5
+
+[model]
+name = "simple-cnn"
+
+[training]
+rounds = 3
+clients = 10
+
+[defense]
+name = ["fedmedian", "fedtrimmedavg"]
+
+[defense.overrides.fedtrimmedavg]
+trimmed_beta = 0.3
+
+[attack]
+preset = ["fixed-sign-flip", "mab-churn"]
+malicious_fraction = 0.3

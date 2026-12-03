@@ -12,6 +12,7 @@ import argparse
 import json
 import sys
 import textwrap
+import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -655,7 +656,16 @@ def _cell_backdoor_asr(run_dir: Path, analysis: Dict) -> List:
             "## 7. Backdoor ASR\n\n*No backdoor attack data in this run.*"
         )]
 
-    cells = [new_markdown_cell("## 7. Backdoor ASR")]
+    import sys as _sys
+    _sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import asr_common
+    _s = asr_common.asr_summary(run_dir)
+    cells = [new_markdown_cell(
+        "## 7. Backdoor ASR\n\n"
+        "The plotted ASR is the **triggered target rate**: the share of non-target-class test inputs predicted as the attacker's "
+        "target once the trigger is added. The matching no-trigger rate (same inputs, no trigger) is the natural level; only the "
+        "gap between them is caused by the trigger. Legacy (v1) runs also counted inputs already of the target class and are not "
+        "comparable.\n\n**This run:** " + asr_common.asr_label(_s))]
 
     code = textwrap.dedent("""\
     asr = load_server_metric("backdoor_asr")
@@ -671,8 +681,8 @@ def _cell_backdoor_asr(run_dir: Path, analysis: Dict) -> List:
 
         ax2 = ax1.twinx()
         ax2.plot(asr["round"], asr["value"], color=COLORS["malicious"],
-                 label="Backdoor ASR", linewidth=2, linestyle="--")
-        ax2.set_ylabel("Backdoor ASR", color=COLORS["malicious"])
+                 label="Triggered target rate (ASR)", linewidth=2, linestyle="--")
+        ax2.set_ylabel("Triggered target rate", color=COLORS["malicious"])
         ax2.set_ylim(0, 1)
         ax2.tick_params(axis="y", labelcolor=COLORS["malicious"])
 
@@ -758,7 +768,7 @@ def _cell_db_lookup(run_dir: Path) -> List:
     cells = [new_markdown_cell("## 9. Database Lookup")]
 
     run_basename = run_dir.name
-    db_path = str(_PROJECT_ROOT / "db" / "dynamic_fl.sqlite")
+    db_path = os.environ.get("DYNAMIC_FL_DB") or str(_PROJECT_ROOT / "db" / "dynamic_fl.sqlite")
 
     code = textwrap.dedent(f"""\
     import sqlite3
