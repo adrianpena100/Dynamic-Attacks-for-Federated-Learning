@@ -1,0 +1,67 @@
+# Demo v2: FEMNIST, one defense (FoolsGold), 10 rounds, a clean baseline plus ONE adaptive attacked run.
+# The bandit may choose any attack except backdoor, and the malicious clients are a fresh random set every round.
+# Run it with (results go to demo/runsv2/, the database is a scratch file):
+#   DYNAMIC_FL_EXPERIMENTS_DIR=demo/runsv2 ./run.sh experiments/demo-v2.toml --dry-run
+#   DYNAMIC_FL_EXPERIMENTS_DIR=demo/runsv2 ./run.sh experiments/demo-v2.toml --yes
+# experiments/demo.toml is the first demo and is left unchanged.
+
+[experiment]
+# name: used in the results folder name.
+name = "demo-v2"
+# seeds: one seed is enough for a software demo; use 3 or more for real conclusions.
+seeds = [1337]
+# baselines: add a matching clean run (same defense, data and seed) so damage can be measured.
+baselines = true
+# database: an isolated scratch database, NOT db/dynamic_fl.sqlite.
+database = "demo/demo_v2.sqlite"
+# timeout_minutes: stop a run that hangs.
+timeout_minutes = 15
+# retries: do not retry a failed run in the demo.
+retries = 0
+
+[data]
+# dataset: FEMNIST (62 classes of handwritten digits and letters), cached locally.
+dataset = "flwrlabs/femnist"
+# partitioner: dirichlet = non-IID split of the classes across clients.
+partitioner = "dirichlet"
+# alpha: 0.5 = moderately non-IID.
+alpha = 0.5
+
+[model]
+# name: the small CNN (about 66K parameters on FEMNIST), the model used for the research sweeps.
+name = "simple-cnn"
+
+[training]
+# rounds: 10 aggregation rounds.
+rounds = 10
+# clients: 100 simulated clients, as in the research sweeps (also sets the federation size).
+clients = 100
+local_epochs = 1
+# learning_rate: the FEMNIST value used in the research sweeps.
+learning_rate = 0.1
+batch_size = 32
+# fraction_evaluate: share of clients that evaluate each round (smaller = faster).
+fraction_evaluate = 0.1
+# max_central_eval_examples: cap on the server-side test set (faster evaluation).
+max_central_eval_examples = 5000
+
+[defense]
+# name: FoolsGold gives lower weight to clients whose updates look too similar to each other (Sybil-like).
+name = "foolsgold"
+# trust_strength / trust_warmup_rounds: the shared trust defaults, written out explicitly.
+trust_strength = 1.0
+trust_warmup_rounds = 0
+
+[attack]
+# preset: mab-random = adaptive bandit attacker + a fresh random malicious set every round.
+preset = "mab-random"
+# malicious_fraction: 25 percent of the clients selected each round are malicious, as in the research sweeps.
+malicious_fraction = 0.25
+# selection: per_round_random = the malicious set is redrawn every round (already what mab-random does, stated for clarity).
+selection = "per_round_random"
+# arms: the attacks the bandit may choose from. Every attack except backdoor.
+arms = ["gaussian_noise", "sign_flip", "alie", "mean_shift", "label_flip"]
+# adaptive_reward_source: client = the attacker only sees its own malicious clients' evaluation results.
+adaptive_reward_source = "client"
+# adaptive_epsilon: probability that the bandit explores a different attack instead of the best-looking one.
+adaptive_epsilon = 0.3

@@ -80,25 +80,33 @@ clientapp = "pytorchexample.client_app:app"
 #   uoft-cs/cifar100. Verified end to end: MNIST, FEMNIST, CIFAR-10, CIFAR-100 (vision) and sentiment140 (text). Other ids in
 #   the catalog at the end of this file fall back to schema inference and may need the key overrides below.
 dataset = "flwrlabs/femnist"
+
 # dataset-modality: auto | vision | text | tabular | audio.  auto = decide from the dataset id. (audio is scaffolded only.)
 dataset-modality = "auto"
+
 # dataset-train-split / dataset-eval-split: HF split names used for client training data and for the server's central
 #   evaluation. FEMNIST only has a "train" split; for FEMNIST the evaluation set is carved out by held-out WRITERS (see
 #   femnist-heldout-writer-fraction in section 8), so dataset-eval-split is not what is evaluated there.
 dataset-train-split = "train"
 dataset-eval-split = "test"
+
 # dataset-subset: HF configuration name for datasets that have several ("" = none).
 dataset-subset = ""
+
 # hf-trust-remote-code: allow dataset-supplied code to run. false is the safe default; set true only for a dataset you trust.
 hf-trust-remote-code = false
+
 # Column overrides for datasets outside the registry. "" = auto-detect; num-classes 0 = auto-detect.
 image-key = ""
+
 # text-key: name of the text column for datasets outside the registry ("" = auto-detect).
 text-key = ""
+
 # audio-key: name of the audio column for datasets outside the registry ("" = auto-detect; audio is scaffolded only).
 audio-key = ""
 label-key = ""
 num-classes = 0
+
 # model: auto | simple-cnn | resnet18.   auto = the dataset's default model (simple-cnn for every registered dataset today).
 #   simple-cnn  small LeNet-style CNN (about 66K parameters on FEMNIST). Fast; the choice for MNIST/FEMNIST and quick tests.
 #   resnet18    torchvision ResNet-18 adapted to small images (about 11.2M parameters). Stronger CIFAR baseline, much slower.
@@ -115,15 +123,20 @@ model = "resnet18"
 #   natural    use the dataset's real client identity (FEMNIST writer). Needs num-total-clients to equal the number of
 #              unique natural ids, otherwise the run stops with an error before training.
 partitioner = "dirichlet"
+
 # dirichlet-alpha: 0 < alpha. Smaller = more skewed. 0.5 moderate non-IID (pilots), 0.1 severe (stress tests). Used only by "dirichlet".
 dirichlet-alpha = 0.5
+
 # data-seed: seed of the partitioner (so every defense sees the same client data for the same seed).
 data-seed = 42
+
 # Optional caps for fast smoke tests. 0 = no cap.
 # max-train-examples: cap on training examples loaded, for fast smoke tests (0 = no cap).
 max-train-examples = 0
+
 # max-val-examples: cap on validation examples loaded (0 = no cap).
 max-val-examples = 0
+
 # max-central-eval-examples: cap on the server-side test set used every round (0 = use all).
 max-central-eval-examples = 0
 
@@ -132,10 +145,12 @@ max-central-eval-examples = 0
 # ----------------------------------------------------------------------------------------------------------------------
 # num-server-rounds: number of aggregation rounds (>= 1).  Round 0 is the evaluation of the untrained model and is logged too.
 num-server-rounds = 60
+
 # local-epochs: passes over a client's data per round.  learning-rate: client SGD learning rate.  batch-size: client batch.
 local-epochs = 1
 learning-rate = 0.1
 batch-size = 32
+
 # num-total-clients: total clients in the federation. MUST equal options.num-supernodes of the federation you run on
 #   (the experiment runner sets both from [training] clients). Used to compute the number of clients per round and the
 #   Krum-family assumption.
@@ -177,6 +192,7 @@ min-available-nodes = 2
 #   Anything registered from the defenses/ folder (see defenses/example_norm_weighted_mean.py) is also accepted.
 # The experiment-file equivalent of a per-defense override is [defense.overrides.<name>] (experiments/template.toml).
 strategy = "fedmedian"
+
 # defense-params: settings of a defenses/ plugin, as key=value pairs without spaces: "clip_factor=1.5,mode=fast". Built-in
 #   defenses ignore it. In an experiment file write  [defense] params = { clip_factor = 1.5 }.
 defense-params = ""
@@ -265,10 +281,13 @@ fltrust-server-lr = 0.1
 # summaries/effective_config.json (defense_assumed_malicious_* and actual_malicious_nodes_per_round).
 # num-malicious-nodes: explicit count; 0 = not set
 num-malicious-nodes = 0
+
 # defense-assumed-malicious-fraction: explicit fraction 0..1; -1 = not set
 defense-assumed-malicious-fraction = -1.0
+
 # defense-assumed-malicious-origin: written by the experiment runner ("experiment-auto"); leave empty
 defense-assumed-malicious-origin = ""
+
 # num-nodes-to-select: MultiKrum's m (how many best updates are averaged). 0 = auto: clients per round - f - 2. Used by multikrum only.
 num-nodes-to-select = 0
 
@@ -283,8 +302,10 @@ num-nodes-to-select = 0
 #   0 < f < 1   hold out that fraction of writers.
 # Runs of different protocols are never paired or pooled by the database; their numbers are not comparable.
 femnist-heldout-writer-fraction = -1.0
+
 # backdoor-eval: auto | always | never.  auto = compute backdoor ASR only if this run's attack can execute a backdoor.
 backdoor-eval = "auto"
+
 # detection-flag-ratio: reporting only. For re-weighting defenses (foolsgold, flram, mab-rfl, fltrust) a client whose final
 #   weight is below this ratio x the uniform share counts as "flagged" in the derived_* columns of
 #   defense_weight_share_by_round.csv. Range 0..1.
@@ -295,8 +316,10 @@ detection-flag-ratio = 0.5
 # ----------------------------------------------------------------------------------------------------------------------
 # attack-seed: seed of the attack engine (cohort choice, attack sampling). Sweeps set it per repetition.
 attack-seed = 1337
+
 # artifact-dir: where this run writes its CSV/JSON artifacts. The runner injects it; "" keeps a plain `flwr run` working.
 artifact-dir = ""
+
 # emit-client-metrics: print one line per client and round to stdout; the runner turns those into per-client CSVs. Keep true.
 emit-client-metrics = true
 
@@ -310,118 +333,171 @@ emit-client-metrics = true
 # attack-preset: ""  | custom | off | all | update_only | data_only | noise_only | sign_flip_only | label_only | backdoor_only
 #   | alie_only | mean_shift_only | stress  (aliases such as gaussian_noise_only exist). "" = use [tool.flwr.attack] preset.
 attack-preset = ""
+
 # attack-enabled: "" | true | false.   attack-mode: "" | phase | weighted_random | adaptive.
 attack-enabled = ""
 attack-mode = ""
+
 # Malicious fraction (share of the clients selected each round).
 # attack-malicious-fraction: 0..1
 attack-malicious-fraction = -1.0
+
 # attack-malicious-fraction-mode: fixed | uniform | choice
 attack-malicious-fraction-mode = ""
+
 # attack-malicious-fraction-ramp-mode: none | linear | exp
 attack-malicious-fraction-ramp-mode = ""
+
 # attack-malicious-fraction-ramp-start-round: override of [tool.flwr.attack] malicious_fraction_ramp_start_round, the round the fraction starts to ramp (0 = not set).
 attack-malicious-fraction-ramp-start-round = 0
+
 # attack-malicious-fraction-ramp-end-round: override of [tool.flwr.attack] malicious_fraction_ramp_end_round, the round the ramp ends.
 attack-malicious-fraction-ramp-end-round = 0
+
 # attack-malicious-fraction-ramp-value-start: override of [tool.flwr.attack] malicious_fraction_ramp_value_start, the fraction at the start of the ramp (-1 = not set).
 attack-malicious-fraction-ramp-value-start = -1.0
+
 # attack-malicious-fraction-ramp-value-end: override of [tool.flwr.attack] malicious_fraction_ramp_value_end, the fraction at the end of the ramp (-1 = not set).
 attack-malicious-fraction-ramp-value-end = -1.0
+
 # attack-malicious-fraction-cap: override of [tool.flwr.attack] malicious_fraction_cap, upper limit on the malicious fraction (-1 = not set).
 attack-malicious-fraction-cap = -1.0
+
 # Cohort selection (which clients are malicious).
 # attack-selection-mode: per_round_random | sticky | sticky_k | churn  (aliases: sticky-window, rotate, rotating)
 attack-selection-mode = ""
+
 # attack-sticky-rounds: sticky_k only: rounds a cohort is kept before it is resampled (0 = not set, keep the default).
 attack-sticky-rounds = 0
+
 # attack-churn-fraction: 0..1
 attack-churn-fraction = -1.0
+
 # attack-churn-min-replace: churn only: replace at least this many malicious clients per round (-1 = not set).
 attack-churn-min-replace = -1
+
 # attack-cooldown-rounds: do not re-pick a client that was malicious in the last N rounds (-1 = not set).
 attack-cooldown-rounds = -1
+
 # attack-deterministic-per-round: true | false
 attack-deterministic-per-round = ""
+
 # Intensity.
 # attack-intensity-cap: upper limit on the effective attack intensity (-1 = not set; 0 in [tool.flwr.attack] means no cap).
 attack-intensity-cap = -1.0
+
 # attack-intensity-ramp-mode: none | linear | exp
 attack-intensity-ramp-mode = ""
+
 # attack-intensity-ramp-start-round: round at which the intensity ramp starts (0 = not set, keep the default).
 attack-intensity-ramp-start-round = 0
+
 # attack-intensity-ramp-end-round: round at which the intensity ramp ends.
 attack-intensity-ramp-end-round = 0
+
 # attack-intensity-ramp-multiplier-start: intensity multiplier at the start of the ramp (-1 = not set).
 attack-intensity-ramp-multiplier-start = -1.0
+
 # attack-intensity-ramp-multiplier-end: intensity multiplier at the end of the ramp (-1 = not set).
 attack-intensity-ramp-multiplier-end = -1.0
+
 # attack-intensity-fail-escalation: true | false
 attack-intensity-fail-escalation = ""
+
 # attack-intensity-fail-multiplier-step: escalation only: intensity raised by this much per failed round (-1 = not set).
 attack-intensity-fail-multiplier-step = -1.0
+
 # attack-intensity-fail-multiplier-max: escalation only: largest multiplier the escalation may reach (-1 = not set).
 attack-intensity-fail-multiplier-max = -1.0
+
 # attack-random-intensity-mode: fixed | uniform | choice
 attack-random-intensity-mode = ""
+
 # attack-random-intensity-value: the intensity used when attack-random-intensity-mode is fixed (-1 = not set).
 attack-random-intensity-value = -1.0
+
 # attack-random-intensity-min: lower bound of the intensity when the mode is uniform (-1 = not set).
 attack-random-intensity-min = -1.0
+
 # attack-random-intensity-max: upper bound of the intensity when the mode is uniform (-1 = not set).
 attack-random-intensity-max = -1.0
+
 # attack-random-relative-to-update-norm-prob: chance that gaussian_noise is scaled to the round's median update norm, 0..1 (-1 = not set).
 attack-random-relative-to-update-norm-prob = -1.0
+
 # Active window (delayed onset = start-round > 0; end-round 0 = open-ended).
 # attack-window-start-round: first round the attack may be active (delayed onset = a value above 1).
 attack-window-start-round = 0
+
 # attack-window-end-round: last round the attack may be active (0 = open-ended).
 attack-window-end-round = 0
+
 # Stacking / layering.
 # attack-layering-mode: single | fixed | sample_k
 attack-layering-mode = ""
+
 # attack-layered-k: sample_k only
 attack-layered-k = 0
+
 # attack-layered-attacks: fixed only: "gaussian_noise,sign_flip"  (REQUIRED for fixed, no default)
 attack-layered-attacks = ""
+
 # attack-layer-intensity-gaussian-noise: intensity of the gaussian_noise layer inside a stack, instead of the shared intensity (-1 = not set).
 attack-layer-intensity-gaussian-noise = -1.0
+
 # attack-layer-intensity-sign-flip: intensity of the sign_flip layer inside a stack, instead of the shared intensity (-1 = not set).
 attack-layer-intensity-sign-flip = -1.0
+
 # attack-layer-intensity-alie: intensity of the alie layer inside a stack, instead of the shared intensity (-1 = not set).
 attack-layer-intensity-alie = -1.0
+
 # attack-layer-intensity-mean-shift: intensity of the mean_shift layer inside a stack, instead of the shared intensity (-1 = not set).
 attack-layer-intensity-mean-shift = -1.0
+
 # attack-layer-intensity-label-flip: intensity of the label_flip layer inside a stack, instead of the shared intensity (-1 = not set).
 attack-layer-intensity-label-flip = -1.0
+
 # attack-layer-intensity-backdoor: intensity of the backdoor layer inside a stack, instead of the shared intensity (-1 = not set).
 attack-layer-intensity-backdoor = -1.0
+
 # Stealth (caps the norm of crafted updates so they look like honest ones).
 # attack-stealth-mode: true | false
 attack-stealth-mode = ""
+
 # attack-stealth-norm-quantile: 0..1
 attack-stealth-norm-quantile = -1.0
+
 # attack-stealth-norm-multiplier: stealth only: crafted update norms are capped at this multiple of the chosen honest-norm quantile (-1 = not set).
 attack-stealth-norm-multiplier = -1.0
+
 # Adaptive (bandit) attacker, mode "adaptive" only. See "ADAPTIVE" in [tool.flwr.attack].
 # attack-adaptive-metric: server metric used as feedback, e.g. accuracy
 attack-adaptive-metric = ""
+
 # attack-adaptive-goal: minimize | below
 attack-adaptive-goal = ""
+
 # attack-adaptive-target: goal "below" only: stop attacking once the metric is at or under this
 attack-adaptive-target = -1.0
+
 # attack-adaptive-epsilon: exploration probability, 0..1
 attack-adaptive-epsilon = -1.0
+
 # attack-adaptive-min-delta: smallest reward that counts as "working"
 attack-adaptive-min-delta = -1.0
+
 # attack-adaptive-patience: failures in a row before a forced switch
 attack-adaptive-patience = -1
+
 # attack-adaptive-window: rewards averaged when ranking attacks
 attack-adaptive-window = -1
+
 # attack-adaptive-burn-in-rounds: initial rounds that behave like weighted_random
 attack-adaptive-burn-in-rounds = -1
+
 # attack-adaptive-reward-source: server (global test set) | client (what the malicious clients observe)
 attack-adaptive-reward-source = ""
+
 # attack-weights: "sign_flip=1,alie=3" attack sampling weights (needs preset custom; unlisted attacks get weight 0; for the
 #   bandit this is the set of arms).  attack-params: "sign_flip.alpha=2.0,backdoor.poison_rate=0.3" per-attack settings.
 #   Both are comma-separated key=value pairs, no spaces or quotes (Flower rejects quotes inside values).
@@ -467,8 +543,10 @@ mode = "adaptive"
 #   * mode = "phase" with layering is rejected.
 # layering_mode: single | fixed | sample_k
 layering_mode = "single"
+
 # layered_k: sample_k only (>= 1)
 layered_k = 6
+
 # layered_attacks: fixed only: ordered list from gaussian_noise, sign_flip, alie, mean_shift, label_flip, backdoor
 layered_attacks = []
 
@@ -478,16 +556,20 @@ layered_attacks = []
 #                            choice (draw from malicious_fraction_choices, a list of fractions).
 malicious_fraction = 0.25
 malicious_fraction_mode = "fixed"
+
 # malicious_fraction_min: uniform mode only
 malicious_fraction_min = 0.2
+
 # malicious_fraction_max: uniform mode only
 malicious_fraction_max = 0.3
+
 # Optional ramp over rounds (replaces malicious_fraction_mode when not "none"): none | linear | exp.
 malicious_fraction_ramp_mode = "none"
 malicious_fraction_ramp_start_round = 1
 malicious_fraction_ramp_end_round = 60
 malicious_fraction_ramp_value_start = 0.05
 malicious_fraction_ramp_value_end = 0.20
+
 # malicious_fraction_cap: 0 = no cap
 malicious_fraction_cap = 0.0
 
@@ -497,14 +579,19 @@ malicious_fraction_cap = 0.0
 #   sticky_k          kept for sticky_rounds rounds, then resampled (alias sticky-window).
 #   churn             each round, churn_fraction of the set (at least churn_min_replace clients) is replaced (aliases rotate, rotating).
 selection_mode = "churn"
+
 # sticky_rounds: sticky_k only
 sticky_rounds = 5
+
 # churn_fraction: churn only, 0..1
 churn_fraction = 0.5
+
 # churn_min_replace: churn only
 churn_min_replace = 2
+
 # cooldown_rounds: avoid re-picking clients that were malicious in the last N rounds
 cooldown_rounds = 2
+
 # deterministic_per_round: same seed + round -> same cohort
 deterministic_per_round = true
 
@@ -538,16 +625,20 @@ adaptive_reward_source = "client"
 random_intensity_mode = "uniform"
 random_intensity_min = 0.2
 random_intensity_max = 1.0
+
 # random_relative_to_update_norm_probability: chance that gaussian_noise is scaled to the round's median update norm
 random_relative_to_update_norm_probability = 0.75
+
 # Ramp: escalate over time (none | linear | exp).
 intensity_ramp_mode = "linear"
 intensity_ramp_start_round = 10
 intensity_ramp_end_round = 60
 intensity_ramp_multiplier_start = 1.0
 intensity_ramp_multiplier_end = 3.0
+
 # intensity_cap: cap on the effective intensity; 0 = no cap
 intensity_cap = 0.0
+
 # Adaptive escalation: if the current attack stops degrading the metric, raise the intensity by `step` per failure up to `max`.
 intensity_fail_escalation = true
 intensity_fail_multiplier_step = 0.25
@@ -555,6 +646,7 @@ intensity_fail_multiplier_max = 2.0
 
 # --- STEALTH (update-level attacks): cap crafted update norms at a quantile of the honest norms so they look less like outliers.
 stealth_mode = true
+
 # stealth_norm_quantile: 0..1
 stealth_norm_quantile = 0.9
 stealth_norm_multiplier = 1.0
