@@ -682,7 +682,16 @@ def _write_label_distribution_artifacts(run_dir: Path, parsed: ParsedMetrics) ->
     partitioner_name = str(resolved.get("partitioner") or meta.get("partitioner") or "iid")
     dirichlet_alpha = resolved.get("dirichlet-alpha") or meta.get("dirichlet-alpha")
     dataset_subset = str(resolved.get("dataset-subset") or "")
-    label_name = str(resolved.get("label-key") or "") or "label"
+    # The label column differs per dataset (FEMNIST uses "character"), so ask the dataset registry instead of assuming "label".
+    label_name = str(resolved.get("label-key") or "")
+    spec_dataset_label = None
+    try:
+        from pytorchexample.task import get_dataset_spec
+        spec_dataset_label = get_dataset_spec(dataset).label_key
+    except Exception as exc:  # registry unavailable: fall back, but say so
+        _append_runtime_warning(run_dir, "label_distribution", f"could not read the dataset registry ({type(exc).__name__}: {exc}); assuming label column 'label'")
+    label_name = label_name or spec_dataset_label or "label"
+    data_seed = int(resolved.get("data-seed") if resolved.get("data-seed") is not None else 42)
     max_examples_per_partition = int(resolved.get("label-dist-max-examples-per-partition") or 0)
 
     metrics_dir = run_dir / "metrics"
@@ -709,20 +718,36 @@ def _write_label_distribution_artifacts(run_dir: Path, parsed: ParsedMetrics) ->
             num_partitions=total_clients,
             alpha=alpha,
             partition_by=label_name,
-            seed=42,
+            seed=data_seed,
             min_partition_size=0,
         )
     else:
         # Only generate this artifact for partitioners we can reconstruct today.
         return
 
+    # FEMNIST: training drops the held-out writers before partitioning, so the same filter must be applied here.
+    preprocessor = None
+    if dataset == "flwrlabs/femnist":
+        try:
+            from pytorchexample.task import _writer_is_heldout, femnist_heldout_fraction
+            frac = float(femnist_heldout_fraction(resolved))
+        except Exception as exc:
+            _append_runtime_warning(run_dir, "label_distribution", f"label distribution not written: FEMNIST held-out setting unreadable ({type(exc).__name__}: {exc})")
+            return
+        if frac > 0:
+            def preprocessor(dd, _frac=frac):
+                dd["train"] = dd["train"].filter(lambda w: not _writer_is_heldout(w, _frac), input_columns="writer_id")
+                return dd
+
     try:
         fds = FederatedDataset(
             dataset=dataset,
             subset=dataset_subset if dataset_subset else None,
+            preprocessor=preprocessor,
             partitioners={"train": part},
         )
-    except Exception:
+    except Exception as exc:
+        _append_runtime_warning(run_dir, "label_distribution", f"label distribution not written: dataset could not be loaded ({type(exc).__name__}: {exc})")
         return
 
     # Determine label names if available.
@@ -751,12 +776,15 @@ def _write_label_distribution_artifacts(run_dir: Path, parsed: ParsedMetrics) ->
             if c:
                 max_label_seen = max(max_label_seen, max(c.keys()))
             counts.append(c)
-        except Exception:
+        except Exception as exc:
             counts.append(collections.Counter())
+            if not any(c for c in counts):
+                _append_runtime_warning(run_dir, "label_distribution", f"label distribution: partition {pid} could not be read ({type(exc).__name__}: {exc})")
 
     if num_labels is None:
         num_labels = max_label_seen + 1 if max_label_seen >= 0 else 0
     if num_labels <= 0:
+        _append_runtime_warning(run_dir, "label_distribution", "label distribution not written: no labels were counted")
         return
 
     if label_names is None:

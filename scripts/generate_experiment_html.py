@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import asr_common  # noqa: E402
+import experiment_analysis  # noqa: E402
 
 
 def final_accuracy(run_dir: Path) -> Optional[float]:
@@ -203,5 +204,6 @@ table{{border-collapse:collapse;font-size:.85rem;margin:.5rem 0}}td,th{{padding:
 {''.join(trs)}</table>
 <p class="muted">Peak backdoor = share of triggered test inputs classified as the attacker's target class. Clean runs show the natural
 rate (about 1 in the number of classes), so compare an attacked run against that, not against zero.</p>
+{experiment_analysis.analysis_section(root, rows)}
 <p class="muted">Settings used are saved next to this page as <code>experiment.toml</code>, and each run folder keeps its own config snapshot.</p>
 </body></html>"""

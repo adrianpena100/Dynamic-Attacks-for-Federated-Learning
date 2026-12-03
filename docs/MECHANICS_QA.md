@@ -1,0 +1,38 @@
+# Mechanics Q&A: "how does it actually work, and in which file?"
+
+Cheat sheet for questions during the demo. Every file and function below was looked up in the code on 2026-12-03. Line numbers drift, so search by function name. "Simulation" means everything runs on one machine through Flower.
+
+## The one-paragraph answer
+Each round the server (a Flower strategy in `pytorchexample/server_app.py`) asks clients to train. The attack engine (`AttackEngine` in `pytorchexample/task.py`) plans the round once: which attack, how strong, and which of the selected clients are malicious. Data attacks (label flip, backdoor) are handed to the malicious clients as instructions and they poison their own training batches. Update attacks (noise, sign flip, ALIE, mean shift) are applied by the server to the malicious clients' uploaded updates just before aggregation. The defense then aggregates, the server evaluates the new global model, and the numbers go to CSV files. The adaptive attacker reads those numbers and picks the next attack.
+
+## Questions and answers
+
+| Question | Answer | Where |
+|---|---|---|
+| How is a run configured? | `pyproject.toml` holds all defaults; your experiment TOML overrides some; the runner turns the result into Flower run-config keys. The final values are saved per run. | `scripts/experiment_plan.py`, `<run>/summaries/effective_config.json` |
+| Who is poisoned each round? | The engine takes the clients Flower selected this round and picks `k` of them as malicious. `k` comes from `malicious_fraction` (fixed, uniform, choice or ramped). The pick follows `selection_mode`: sticky, sticky_k, churn or per_round_random. | `AttackEngine.plan_round`, `_choose_malicious_fraction_for_round`, `_select_malicious` in `task.py` |
+| How does churn work? | Each round a fraction (`churn_fraction`, at least `churn_min_replace`) of the previous malicious set is replaced. A replaced client stays out for `cooldown_rounds`. | `_select_malicious` |
+| How is the attack chosen? | `mode` is phase, weighted_random or adaptive. In adaptive mode an epsilon-greedy bandit picks from the attacks with weight above 0. | `_choose_attack_layers_for_round`, `_choose_attack_weighted_random`, `_choose_attack_adaptive` |
+| How does the bandit learn? | After each round the engine reads one metric (default accuracy), computes reward = previous value minus current value, credits it to the attack that ran, and updates that attack's running estimate. With probability epsilon it explores. | `observe_server_evaluate`, `observe_malicious_client_evaluate`, `_credit_reward`, `_write_adaptive_bandit_state` |
+| What does the attacker see? | `adaptive_reward_source = client`: the average evaluation of its own malicious clients on their local data. `server`: the global model on the server's held-out test set. | `_reward_source` |
+| How are update attacks applied? | The clients train normally. Right before aggregation the server rewrites the uploaded update of each malicious client (adds noise, flips sign, crafts an ALIE or mean-shift update). **This is a simulation shortcut: it is equivalent to a malicious client sending that update, but the clients themselves are not running attack code.** | `maybe_inject_attacks` in `task.py`, called from the mixin's `aggregate_train` in `server_app.py` |
+| How are data attacks applied? | The server sends each malicious client an instruction in its train config. The client flips labels or stamps a trigger patch on a share of its batches while training. | `apply_client_attack_config`, `_maybe_poison_batch`, `_apply_patch_trigger` in `task.py`; `pytorchexample/client_app.py` |
+| What does a defense do? | Each defense is a Flower strategy with an attack wrapper (the one-line `Attack…` classes). Its `aggregate_train` decides which updates or weights count. | `server_app.py` (e.g. `FoolsGoldStrategy`, `FLRAMStrategy`, Flower's `MultiKrum`) |
+| How is "damage" measured? | Final server accuracy of the attacked run minus that of its matched clean run (same dataset, partitioner, alpha, defense, seed, clients, rounds, training settings). Reported in percentage points, plus macro F1. | `combo_key` in `scripts/run_experiment.py`; `_compute_baseline_comparisons` in `db/ingest.py`; `scripts/generate_experiment_html.py` |
+| How is accuracy measured? | The server evaluates the global model on a held-out set after every round (FEMNIST: held-out writers). Round 0 is the untrained model. | `evaluate_server__*.csv`, `evaluate_server_round0.csv` |
+| How is backdoor success measured? | The triggered target rate (non-target test inputs predicted as the target once the trigger is added), compared with the no-trigger rate on the same inputs. Only the gap is caused by the trigger. | `evaluate_backdoor` in `task.py`, `scripts/asr_common.py` |
+| How do you know the attack really ran? | `round_execution.csv` records designated, executed and failed malicious clients per round, the layers applied and any overwritten. | `AttackEngine`, `<run>/summaries/round_execution.csv` |
+| How do you know what the defense did? | Weight-based defenses log the weight per client (`trust_strategy_by_round.csv`, `defense_weight_share_by_round.csv`). Selection defenses log which clients were kept (`defense_selection_by_round.csv`) and a comparison with ground truth (`defense_detection_by_round.csv`). | `record_defense_decision`, `record_weight_share` |
+| Where do results go? | Per run: `metrics/` and `summaries/` CSVs, `report.html`, `meta.json`. Per experiment: `index.html`, `runs.csv`, `findings.json`, `stage_status.json`. Then SQLite. | `scripts/run_simulation_and_log.py`, `scripts/run_experiment.py`, `db/ingest.py` |
+| How does the database comparison work? | The ingest step reads each run's files into tables; `baseline_comparisons` pairs attacked and clean runs; `compare.py` looks up the exact attack and defense pair in the 205-paper knowledge base and reports a status. | `db/ingest.py`, `db/compare.py`, `db/known_vulnerabilities.json` |
+| How is the written analysis in index.html produced? | Fixed rules over the run files, no model call. | `scripts/experiment_analysis.py` |
+| How do I add my own defense? | A file in `defenses/` with `@register_defense("name")`. See `defenses/example_norm_weighted_mean.py`. | `pytorchexample/defense_registry.py` |
+
+## Honest answers to the hard questions
+- **"Is this a real attack on real clients?"** No. It's a simulation. Update attacks are applied by the server to the uploaded updates, which models a malicious client's output without running attack code on the client.
+- **"Is the bandit reinforcement learning?"** It's an epsilon-greedy multi-armed bandit with no state, so no.
+- **"Is this a new vulnerability?"** No. Results are single-seed and short, labelled preliminary, and absence from the knowledge base is not evidence of novelty.
+- **"Why does MNIST reach 97% and FEMNIST only 35%?"** MNIST is 10 easy classes with 10 clients; FEMNIST is 62 classes with 100 clients, and the v2 run is only 10 rounds so the clean model hadn't converged (the index page says so).
+- **"Why is FoolsGold not suppressing the attackers?"** In that run it gave them about their proportional weight (24% vs 25% of clients). That's one run and one seed, so I'd call it a candidate observation, not a property of FoolsGold.
+- **"Does stacking attacks work?"** Update attacks combine in order; ALIE and mean shift replace the whole update, so earlier update layers have no effect (logged). The bandit reward cannot be credited to stack components.
+- **"What isn't verified?"** GPU/CUDA, the live AI agent call, and multi-seed confidence intervals (not implemented).

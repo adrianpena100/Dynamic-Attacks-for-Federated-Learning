@@ -35,3 +35,17 @@ def test_embedded_client_data_uses_logical_numbers_and_real_values(tmp_path):
 
 def test_clean_run_does_not_show_attacker_feedback_section(tmp_path):
     assert "adaptive attacker saw" not in g.build(_run(tmp_path, False))
+
+
+def test_label_distribution_heatmap_handles_character_classes(tmp_path):
+    """FEMNIST classes are characters ("A", "a"), not numbers; the heatmap must not crash and must show the names."""
+    import report_explorer
+    m = tmp_path / "metrics"
+    m.mkdir()
+    (m / "label_distribution__train__absolute.csv").write_text(
+        "partition_id,label_0,label_A,label_a\n0,5,3,1\n1,2,0,7\n")
+    html = report_explorer.label_distribution_heatmap(tmp_path)
+    assert "How the training data is split across clients" in html
+    assert "class A" in html and "class a" in html
+    clients, _ = report_explorer._client_data(tmp_path)
+    assert any(c.get("labels") == [5, 3, 1] for c in clients.values())

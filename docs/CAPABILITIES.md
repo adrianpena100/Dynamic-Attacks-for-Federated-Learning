@@ -230,3 +230,8 @@ Change log: 2026-12-03 report.html gained value heatmaps, participation/executio
 Change log: 2026-12-03 report.html raw-data browser gained per-column filters, sorting and clear button.
 Change log: 2026-12-03 session handoff written to docs/SESSION_HANDOFF.md.
 Change log: 2026-12-03 docs/SHOWCASE_SCRIPT.md (full talk track + settings appendix); pyproject.toml / experiments template and demo comments moved above their settings (data unchanged), every pyproject key now has a comment.
+Change log: 2026-12-03 docs/MECHANICS_QA.md (file/function map for 'how does it work' questions); index.html now has an automatic written analysis (scripts/experiment_analysis.py).
+Change log: 2026-12-03 docs/KB_AND_DATABASE_EXPLAINED.md.
+Change log: 2026-12-03 docs/READING_THE_RESULTS.md (index.html and report.html explained with both demos).
+Change log: 2026-12-03 FEMNIST runs now write the 'how the training data is split' artifact (correct label key, held-out-writer filter, data seed; failures go to runtime_warnings.csv); report heatmaps accept character class names.
+Change log: 2026-12-03 report raw-data browser has a derived client_accuracy_by_round table (round, client, accuracy, loss, malicious flag).

@@ -63,10 +63,11 @@ def value_heatmap(title: str, matrix: Dict[str, Dict[int, float]], *, vmin: floa
         return ""
     rows = _numeric_sort(rows)
     cols = sorted({c for r in rows for c in matrix[r]})
-    cw = max(8, min(64, 660 // max(1, len(cols))))
-    ch = max(6, min(28, 460 // max(1, len(rows))))
-    show = cw >= 34 and ch >= 16
-    L, T = 56, 8
+    # Cells are always big enough to print the number. Large grids (many clients or classes) scroll instead of shrinking.
+    cw = max(36, min(64, 660 // max(1, len(cols))))
+    ch = max(18, min(28, 460 // max(1, len(rows))))
+    show = True
+    L, T = 56, 22
     W, H = L + cw * len(cols) + 10, T + ch * len(rows) + 26
     span = (vmax - vmin) or 1.0
     cells = []
@@ -86,14 +87,19 @@ def value_heatmap(title: str, matrix: Dict[str, Dict[int, float]], *, vmin: floa
                              f"text-anchor='middle' style='font-size:{10 if cw < 44 else 11}px;fill:{fill};pointer-events:none'>"
                              f"{html.escape(fmt.format(v))}</text>")
     xt = "".join(f"<text class='tick' x='{L + j * cw + cw / 2}' y='{H - 8}' text-anchor='middle'>{c}</text>"
-                 for j, c in enumerate(cols) if len(cols) <= 20 or j % 5 == 0)
+                 f"<text class='tick' x='{L + j * cw + cw / 2}' y='14' text-anchor='middle'>{c}</text>"
+                 for j, c in enumerate(cols) if len(cols) <= 30 or j % 5 == 0)
     yt = "".join(f"<text class='tick' x='{L - 4}' y='{T + i * ch + ch - 3}' text-anchor='end'>{html.escape(row_prefix + r)}</text>"
-                 for i, r in enumerate(rows) if len(rows) <= 24 or i % 5 == 0)
-    out = (f"<h2>{html.escape(title)}</h2><svg viewBox='0 0 {W} {H}' style='width:{W}px;max-width:100%' role='img' "
-           f"aria-label='{html.escape(title)}'>{yt}{''.join(cells)}{xt}</svg>")
+                 for i, r in enumerate(rows))
+    scroll = len(rows) > 24 or W > 760
+    out = (f"<h2>{html.escape(title)}</h2>"
+           + ("<div class='hscroll'>" if scroll else "")
+           + f"<svg viewBox='0 0 {W} {H}' style='width:{W}px;{'' if scroll else 'max-width:100%'}' role='img' "
+             f"aria-label='{html.escape(title)}'>{yt}{''.join(cells)}{xt}</svg>"
+           + ("</div><p class='muted'>Scroll inside the box to see every row" + (" and column" if W > 760 else "") + ".</p>" if scroll else ""))
     if note:
         out += f"<p class='muted'>{note}</p>"
-    if not show:
+    if len(cols) > 40:
         head = "".join(f"<th>{c}</th>" for c in cols)
         body = "".join(f"<tr><td>{html.escape(row_prefix + r)}</td>" +
                        "".join(f"<td>{fmt.format(matrix[r][c]) if c in matrix[r] else ''}</td>" for c in cols) + "</tr>"
@@ -168,35 +174,38 @@ def label_distribution_heatmap(run_dir: Path) -> str:
         return ""
     _, part_to_num = _maps(run_dir)
     labels = [k for k in rows[0] if k.startswith("label_")]
-    labels.sort(key=lambda k: int(k.split("_")[1]))
+    # Numeric class ids (MNIST, CIFAR) sort numerically; character classes (FEMNIST "A", "a") keep the CSV column order.
+    if all(k.split("_", 1)[1].isdigit() for k in labels):
+        labels.sort(key=lambda k: int(k.split("_", 1)[1]))
     n = len(labels)
     nrows = len(rows)
-    cw = max(8, min(60, 640 // max(1, n)))
-    ch = max(6, min(26, 460 // max(1, nrows)))
-    show = cw >= 40 and ch >= 16
-    L, T = 56, 8
+    cw = max(32, min(60, 640 // max(1, n)))
+    ch = max(16, min(26, 460 // max(1, nrows)))
+    show = True
+    L, T = 56, 22
     W, H = L + cw * n + 10, T + ch * nrows + 26
     cells, ylab = [], []
     for i, r in enumerate(rows):
         vals = [_f(r.get(k)) or 0.0 for k in labels]
         tot = sum(vals) or 1.0
         num = part_to_num.get(str(r.get("partition_id")), str(int(_f(r.get("partition_id")) or 0) + 1))
-        if nrows <= 24 or i % 5 == 0:
+        if True:
             ylab.append(f"<text class='tick' x='{L - 4}' y='{T + i * ch + ch - 3}' text-anchor='end'>client {num}</text>")
         for j, v in enumerate(vals):
             share = v / tot
             cells.append(f"<rect x='{L + j * cw}' y='{T + i * ch}' width='{cw - 1}' height='{ch - 1}' "
                          f"fill='rgba(0,184,148,{0.06 + 0.94 * min(1.0, share * 2.5):.2f})'>"
-                         f"<title>client {num}, class {j}: {int(v)} examples ({share:.0%} of this client)</title></rect>")
+                         f"<title>client {num}, class {labels[j].split('_', 1)[1]}: {int(v)} examples ({share:.0%} of this client)</title></rect>")
             if show:
                 fill = "#fff" if share * 2.5 > 0.6 else "var(--fg)"
                 cells.append(f"<text x='{L + j * cw + (cw - 1) / 2:.1f}' y='{T + i * ch + (ch - 1) / 2 + 4:.1f}' text-anchor='middle' "
                              f"style='font-size:10px;fill:{fill};pointer-events:none'>{int(v)}</text>")
-    xt = "".join(f"<text class='tick' x='{L + j * cw + cw / 2}' y='{H - 8}' text-anchor='middle'>{j}</text>"
-                 for j in range(n) if n <= 20 or j % 5 == 0)
-    return ("<h2>How the training data is split across clients</h2>"
-            f"<svg viewBox='0 0 {W} {H}' style='width:{W}px;max-width:100%' role='img' aria-label='training examples per client and class'>"
-            f"{''.join(ylab)}{''.join(cells)}{xt}</svg>"
+    xt = "".join(f"<text class='tick' x='{L + j * cw + cw / 2}' y='{H - 8}' text-anchor='middle'>{labels[j].split('_', 1)[1]}</text>"
+                 f"<text class='tick' x='{L + j * cw + cw / 2}' y='14' text-anchor='middle'>{labels[j].split('_', 1)[1]}</text>" for j in range(n))
+    big = nrows > 24 or W > 760
+    return ("<h2>How the training data is split across clients</h2>" + ("<div class='hscroll'>" if big else "") +
+            f"<svg viewBox='0 0 {W} {H}' style='width:{W}px;{'' if big else 'max-width:100%'}' role='img' aria-label='training examples per client and class'>"
+            f"{''.join(ylab)}{''.join(cells)}{xt}</svg>" + ("</div><p class='muted'>Scroll inside the box to see every client and class.</p>" if big else "") +
             "<p class='muted'>Rows are clients, columns are classes, the number is how many training examples that client holds "
             "of that class (shade = share of the client's own data). A client with one dark column is heavily skewed; this is "
             "what 'non-IID' looks like and why some clients score lower than others.</p>")
@@ -306,10 +315,26 @@ def bandit_rewards_html(run_dir: Path, line_chart, sc) -> str:
         return ""                                    # clean run: no attacker, nothing was observed
     rew = [(int(float(r["round"])), v) for r in rows if r.get("observed") == "1" and (v := _f(r.get("reward"))) is not None]
     cur = [(int(float(r["round"])), v) for r in rows if (v := _f(r.get("current"))) is not None]
+    metric = next((r.get("metric") for r in rows if r.get("metric")), "metric")
+    source = next((r.get("source") for r in rows if r.get("source")), "")
+    src_txt = {"client": "the average over the attacker's own malicious clients, as each of them evaluates the global model on its own local data",
+               "server": "the global model scored on the server's held-out test set (an attacker with that much access)"}.get(source, "the feedback source named in the table below")
     out = "<h2>What the adaptive attacker saw and rewarded</h2>"
-    out += line_chart("Observed metric (what the attacker's feedback measured)", [("observed", sc["blue"], cur)], None, None)
+    out += ("<p class='muted'>The attacker is a bandit: after every round it looks at one number, decides whether the attack it just used "
+            "worked, and uses that to choose the next attack. Both charts below show that loop. In both, the x-axis is the training round.</p>")
+    out += line_chart(f"Blue line: the {metric} the attacker observed after each round", [(f"observed {metric}", sc["blue"], cur)], None, None,
+                      f"(y-axis = {metric}; 1.0 = 100% for accuracy)")
+    out += (f"<p class='muted'>What the line is: the value of <b>{html.escape(metric)}</b> that the attacker could see, taken from {src_txt} "
+            f"(<code>adaptive_reward_source = {html.escape(source)}</code>). Each point is one round. The attacker's goal is to push this number down. "
+            "Rounds where the line falls are rounds where the attack that ran is working.</p>")
     if rew:
-        out += line_chart("Reward given to the attack used that round", [("reward", sc["red"], rew)], None, None)
+        out += line_chart("Red line: the reward the attacker gave the attack it used that round", [("reward", sc["red"], rew)], None, None,
+                          "(y-axis = reward; above 0 is good for the attacker)")
+        out += ("<p class='muted'>How it connects to the blue chart: reward = the previous round's observed value minus this round's observed value. "
+                "A positive reward means the number dropped, so the attack that ran is credited and is more likely to be chosen again. "
+                "A negative reward means the number went up (the model recovered), so that attack is penalised. "
+                "Round 1 has no point because there is no earlier value to compare with. "
+                "Which attack ran each round is in the table below and in the strip further up the page.</p>")
     cols = ["round", "attack_used", "source", "metric", "previous", "current", "reward", "observed", "reason"]
     cols = [c for c in cols if c in rows[0]]
     body = "".join("<tr>" + "".join(
@@ -372,7 +397,9 @@ def _client_data(run_dir: Path) -> Tuple[Dict[str, dict], Dict[str, set]]:
     lab = _csv(m / "label_distribution__train__absolute.csv")
     for r in lab:
         n = part_to_num.get(str(r.get("partition_id")), str(int(_f(r.get("partition_id")) or 0) + 1))
-        keys = sorted((k for k in r if k.startswith("label_")), key=lambda k: int(k.split("_")[1]))
+        keys = [k for k in r if k.startswith("label_")]  # CSV column order is class order (numeric or character classes)
+        if all(k.split("_", 1)[1].isdigit() for k in keys):
+            keys.sort(key=lambda k: int(k.split("_", 1)[1]))
         slot(n)["labels"] = [int(_f(r[k]) or 0) for k in keys]
     mal = _malicious_rounds(run_dir)
     for n, rs in mal.items():
@@ -394,6 +421,21 @@ def _browser_data(run_dir: Path):
     tables: Dict[str, dict] = {}
     budget = BROWSER_BUDGET
     skip = ("evaluate_server__class_",)
+    # One flat table of every client's accuracy and loss each round (built from per_client_metrics.json) so it can be filtered by
+    # client number, round or malicious flag like any other table.
+    clients, mal = _client_data(run_dir)
+    flat: Dict[tuple, dict] = {}
+    for n, d in clients.items():
+        for key in ("eval_acc", "eval_loss"):
+            for rd, v in d.get(key, []):
+                flat.setdefault((int(rd), int(n)), {})[key] = v
+    if flat:
+        cols = ["round", "client_number", "eval_acc", "eval_loss", "malicious_that_round"]
+        shown = [[str(rd), str(n), f"{x.get('eval_acc', ''):.4f}" if "eval_acc" in x else "",
+                  f"{x.get('eval_loss', ''):.4f}" if "eval_loss" in x else "",
+                  "1" if rd in mal.get(str(n), set()) else "0"] for (rd, n), x in sorted(flat.items())]
+        tables["derived/client_accuracy_by_round (from metrics/per_client_metrics.json)"] = {
+            "cols": cols, "rows": shown[:MAX_ROWS_PER_TABLE], "total": len(shown)}
     paths = sorted((run_dir / "summaries").glob("*.csv")) + sorted((run_dir / "metrics").glob("*.csv"))
     for p in paths:
         if p.name.startswith(skip) or p.name.startswith("label_distribution__train__percent"):
@@ -512,14 +554,14 @@ if(rs){
     var cls=Object.keys(cl).map(Number).sort(function(a,b){return a-b;}),n=cls.length,rowsum={},diag={};
     cls.forEach(function(a){rowsum[a]=0;cls.forEach(function(b){rowsum[a]+=cells[a+','+b]||0;});diag[a]=rowsum[a]?(cells[a+','+a]||0)/rowsum[a]:0;});
     var h=bars('Accuracy per class at '+(r===0?'round 0':'round '+r)+' (from the confusion matrix)',cls.map(function(a){return {l:String(a),v:diag[a],c:diag[a]<0.5?COL.orange:COL.blue};}),{max:1,pct:true});
-    var cs2=n<=12?42:(n<=24?26:Math.max(6,Math.floor(560/n))),L=44,T=8,W=L+cs2*n+8,H=T+cs2*n+34,g='',show=cs2>=26;
-    cls.forEach(function(a,i){cls.forEach(function(b,j){var v=cells[a+','+b]||0;if(!v)return;var t=rowsum[a]?v/rowsum[a]:0;
+    var cs2=n<=12?42:26,L=44,T=8,W=L+cs2*n+8,H=T+cs2*n+34,g='',show=true;
+    cls.forEach(function(a,i){cls.forEach(function(b,j){var v=cells[a+','+b]||0;if(!v){g+='<rect x="'+(L+j*cs2)+'" y="'+(T+i*cs2)+'" width="'+(cs2-1)+'" height="'+(cs2-1)+'" fill="var(--grid)" opacity="0.35"><title>true '+a+', predicted '+b+': 0 (never happened)</title></rect>';if(show)g+='<text x="'+(L+j*cs2+cs2/2)+'" y="'+(T+i*cs2+cs2/2+4)+'" text-anchor="middle" style="font-size:10px;fill:var(--mut);pointer-events:none">0</text>';return;}var t=rowsum[a]?v/rowsum[a]:0;
       g+='<rect x="'+(L+j*cs2)+'" y="'+(T+i*cs2)+'" width="'+(cs2-1)+'" height="'+(cs2-1)+'" fill="'+(a===b?'rgba(37,125,224,':'rgba(236,70,71,')+(0.1+0.9*t).toFixed(2)+')"><title>true '+a+', predicted '+b+': '+v+' ('+(t*100).toFixed(1)+'% of true '+a+')</title></rect>';
       if(show)g+='<text x="'+(L+j*cs2+cs2/2)+'" y="'+(T+i*cs2+cs2/2+4)+'" text-anchor="middle" style="font-size:10px;fill:'+(t>0.5?'#fff':'var(--fg)')+';pointer-events:none">'+v+'</text>';});});
-    cls.forEach(function(a,i){if(n<=24||i%5===0){g+='<text class="tick" x="'+(L-4)+'" y="'+(T+i*cs2+cs2/2+4)+'" text-anchor="end">'+a+'</text><text class="tick" x="'+(L+i*cs2+cs2/2)+'" y="'+(H-18)+'" text-anchor="middle">'+a+'</text>';}});
+    cls.forEach(function(a,i){if(true){g+='<text class="tick" x="'+(L-4)+'" y="'+(T+i*cs2+cs2/2+4)+'" text-anchor="end">'+a+'</text><text class="tick" x="'+(L+i*cs2+cs2/2)+'" y="'+(H-18)+'" text-anchor="middle">'+a+'</text>';}});
     g+='<text class="tick" x="'+(L+cs2*n/2)+'" y="'+(H-3)+'" text-anchor="middle">predicted class</text>';
-    h+='<figure><figcaption>Confusion matrix (rows = true class, columns = predicted)</figcaption><svg viewBox="0 0 '+W+' '+H+'" style="width:'+W+'px;max-width:100%">'+g+'</svg></figure>';
-    h+='<p class="muted">Blue diagonal = correct, red off-diagonal = mistakes; the number is how many test examples. Pick another round to watch classes get lost.</p>';
+    var big=n>16;h+='<figure><figcaption>Confusion matrix (rows = true class, columns = predicted)</figcaption>'+(big?'<div class="hscroll">':'')+'<svg viewBox="0 0 '+W+' '+H+'" style="width:'+W+'px;'+(big?'':'max-width:100%')+'">'+g+'</svg>'+(big?'</div><p class="muted">Scroll inside the box to see every class.</p>':'')+'</figure>';
+    h+='<p class="muted"><b>How to read it:</b> each row is the true class and each column is what the model predicted. The number in a cell is how many test examples landed there. <span style="color:#257de0"><b>Blue</b></span> cells on the diagonal are correct predictions (darker = a larger share of that class). <span style="color:#ec4647"><b>Red</b></span> cells off the diagonal are mistakes (darker = a larger share of that class went to the wrong column). <b>Grey cells showing 0 mean that combination never happened</b>, which is normal: a well-trained model has almost all grey off the diagonal. If a whole row is grey except for red cells, the model has lost that class. Pick another round to watch it change. Hover any cell for details.</p>';
     cout.innerHTML=h;
   }
   rs.onchange=showRound;showRound();
@@ -595,7 +637,7 @@ if(fs){
 _CSS = """
 .grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(420px,1fr));gap:.4rem 1rem}
 .chips{display:flex;flex-wrap:wrap;gap:.4rem;margin:.6rem 0}.chip{background:var(--card);border-radius:999px;padding:2px 10px;font-size:.85rem}
-.scroll{overflow-x:auto;max-width:100%}.cell-t{max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.scroll{overflow-x:auto;max-width:100%}.hscroll{overflow:auto;max-width:100%;max-height:640px;border:1px solid var(--grid);border-radius:6px;padding:2px}.cell-t{max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 button{font:inherit;padding:3px 10px;background:var(--card);color:var(--fg);border:1px solid var(--grid);border-radius:6px;cursor:pointer}
 th.sortable{cursor:pointer;user-select:none;white-space:nowrap}th.sortable:hover{text-decoration:underline}
 .frow td{padding:2px 4px;background:var(--card)}.frow select,.frow input{width:100%;min-width:70px;font-size:.8rem}
