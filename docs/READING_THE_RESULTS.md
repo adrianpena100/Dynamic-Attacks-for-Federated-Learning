@@ -78,7 +78,7 @@ Which sections exist depends on the run type. Order on the page:
 | Server accuracy, Server loss | global model per round | all |
 | F1, precision and recall | macro and weighted averages. Macro treats every class equally, so it falls faster than accuracy when an attack hurts some classes | all |
 | Backdoor success | triggered rate against the no-trigger rate on the same inputs. Only the gap is caused by the trigger | only when a backdoor ran |
-| Accuracy per class | class by round grid, the number is the accuracy | all |
+| Accuracy per class | class by round grid, the number is the accuracy. With many classes (FEMNIST, 62) the grid sits in a scroll box but still shows every number | all |
 | Accuracy by client | best, median and worst client per round | all |
 | Clients the defense filtered out | rejected clients per round | defenses that filter (MultiKrum here) |
 | Damage intensity and malicious share | attack strength and the malicious share of selected clients | attacked runs |
@@ -87,8 +87,8 @@ Which sections exist depends on the run type. Order on the page:
 | Which attack ran each round | coloured strip, one cell per round | attacked runs |
 | What the adaptive attacker learned | times chosen, estimated value, total reward per attack | adaptive runs |
 | Did the defense tell honest and malicious apart? | average trust or weight, honest versus malicious | trust defenses (FLRAM, FoolsGold) |
-| Accuracy of every client, every round | client by round grid, red outline = malicious that round | all |
-| How the training data is split across clients | clients by classes, numbers of examples (what non-IID looks like) | all |
+| Accuracy of every client, every round | client by round grid, red outline = malicious that round. Empty cells mean the client was not asked to evaluate that round (demo 2 evaluates only 10% of clients per round). Scrolls when there are many clients | all |
+| How the training data is split across clients | clients by classes, numbers of examples (what non-IID looks like). Scrolls for many clients or classes; FEMNIST classes are characters (0-9, A-Z, a-z) | all (needs `metrics/label_distribution__train__absolute.csv`, written at the start of every run, FEMNIST included) |
 | Which clients took part | clients asked per round | all |
 | What the attacker actually did each round | designated, executed, failed, layers, status | attacked runs |
 | Honest clients the defense dropped (clean run) / Defense versus ground truth | false positives of a selection defense, or precision and recall | selection defenses (MultiKrum) |
@@ -97,7 +97,7 @@ Which sections exist depends on the run type. Order on the page:
 | What the adaptive attacker saw and rewarded | the attacker's observed metric and the reward it gave each attack | adaptive runs |
 | **Inspect one client** | pick a client: its accuracy against the median, losses, poisoned share, weight, trust, norm, label counts, table of values | all |
 | **Inspect one round** | pick a round (0 = untrained model): per-class bars and the confusion matrix | all |
-| **Browse the raw data** | every CSV and JSON the run wrote, with search, per-column filters and sorting | all |
+| **Browse the raw data** | every CSV and JSON the run wrote, with search, per-column filters and sorting. Includes a derived table `client_accuracy_by_round` (round, client, accuracy, loss, malicious flag) built from `per_client_metrics.json`, so you can filter to one client or to malicious rounds only | all |
 | Settings used | the resolved configuration | all |
 | How to read this | a reminder that a single run has no clean baseline in its own report | all |
 | Files behind this report | every file the page was built from | all |
@@ -137,11 +137,18 @@ FEMNIST (62 classes), 100 clients, 10 rounds, FoolsGold, 25% malicious, fresh ra
 - **Which attack ran each round:** mean shift, ALIE, label flip, sign flip, gaussian noise, mean shift, ALIE, mean shift, ALIE, ALIE. No backdoor. The first five rounds try each of the five attacks once, then the bandit repeats mean shift and ALIE (with epsilon 0.3 it still explores sometimes).
 - **What the adaptive attacker saw and rewarded:** the blue chart is the metric the attacker observed (client source: its own malicious clients' local evaluation), the red chart is the reward (previous minus current). Its signal moved in the same direction as the real server accuracy in 8 of 9 rounds. Note the client-side numbers sit far above the server accuracy (up to about 53% against about 20%), because the attacker only sees its own clients' local data.
 - **Influence of malicious clients:** FoolsGold gave them 24% of the aggregation weight on average against 25% of the clients, about proportional. In this run FoolsGold did not reduce their influence. That is a candidate observation from one seed, not a statement about FoolsGold in general.
-- **Accuracy per class and the confusion matrix:** with 62 classes the cells are too small for numbers, so use the hover text and the per-class bar chart (the "Inspect one round" explorer).
+- **Accuracy per class and the confusion matrix:** with 62 classes the grids are wide, so they scroll inside a box. Every cell still shows its number, and hover gives the class name. The "Inspect one round" explorer has the per-class bars.
+- **How the training data is split across clients:** the same heatmap as demo 1 but 100 clients by 62 character classes, in a scroll box. Most clients are dominated by a few characters, which is the non-IID skew behind the low clean accuracy.
+- **Accuracy of every client, every round:** many cells are empty because only 10% of clients evaluate each round (`fraction_evaluate = 0.1`). That is a setting, not a bug.
+- **Browse the raw data:** open `derived/client_accuracy_by_round` and filter `malicious_that_round` to 1 to see only attacked clients' accuracy.
 - **Which clients took part:** 100 of 100 are asked each round here, with only some evaluating.
 
 **Why demo 2 is a different kind of demo**
 It uses the research dataset and the research-style settings (100 clients, FEMNIST), so it feels closer to your real experiments. It is also a reminder of why baselines matter: a 20.8 point drop from a 34.5% model is not the same claim as a 20.8 point drop from a 97% model.
+
+---
+
+**Why the two demos' reports differ.** Both pages are built by the same code and have the same sections. The only intentional difference is "Backdoor success", which appears in demo 1's adaptive runs (the bandit could pick a backdoor) and not in demo 2 (backdoor excluded). Demo 2's grids scroll because FEMNIST has more clients and classes.
 
 ---
 

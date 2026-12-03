@@ -235,3 +235,4 @@ Change log: 2026-12-03 docs/KB_AND_DATABASE_EXPLAINED.md.
 Change log: 2026-12-03 docs/READING_THE_RESULTS.md (index.html and report.html explained with both demos).
 Change log: 2026-12-03 FEMNIST runs now write the 'how the training data is split' artifact (correct label key, held-out-writer filter, data seed; failures go to runtime_warnings.csv); report heatmaps accept character class names.
 Change log: 2026-12-03 report raw-data browser has a derived client_accuracy_by_round table (round, client, accuracy, loss, malicious flag).
+Change log: 2026-12-03 docs/READING_THE_RESULTS.md updated for scrollable grids, FEMNIST data-split section and derived client accuracy table.

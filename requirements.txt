@@ -1,3 +1,4 @@
+# Versions below match the verified venv (Python 3.10, pip check clean, 565 tests pass).
 # Core FL framework
 flwr[simulation]==1.25.0
 flwr-datasets[vision]==0.5.0
@@ -10,8 +11,8 @@ torch==2.8.0
 torchvision==0.23.0
 
 # Data / ML utilities
-numpy==1.26.4
-pandas==2.2.3
+numpy==2.2.6
+pandas==2.3.3
 scikit-learn==1.7.2
 scipy==1.15.3
 datasets==3.1.0
@@ -22,10 +23,14 @@ openpyxl==3.1.5
 
 # Plotting and reporting
 matplotlib==3.10.8
+seaborn==0.13.2  # used by scripts/generate_run_report.py
 nbformat==5.10.4
 nbconvert==7.17.0
 ipykernel==7.2.0
 jupyterlab==4.5.5
+
+# Testing
+pytest==9.0.3
 
 # Config / serialization
 tomli==2.4.0
